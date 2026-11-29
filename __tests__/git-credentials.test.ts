@@ -212,6 +212,124 @@ describe('persisted git credentials', () => {
     expect(warnings).toEqual([]);
   });
 
+  // GC-217: with several checkout steps the task runs in s/, and each
+  // repository is checked out below it.
+  it('cleans each checkout below a working directory that is not a repository', () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'gc217-'));
+    sources.push(workspace);
+    const self = path.join(workspace, 'self');
+    const other = path.join(workspace, 'nested', 'other');
+    for (const dir of [self, other]) {
+      fs.mkdirSync(dir, { recursive: true });
+      git(dir, 'init', '-q');
+      git(dir, 'config', '--local', KEY, VALUE);
+    }
+    expect(removePersistedCredentials(workspace, warn).sort()).toEqual([
+      path.join('nested', 'other', '.git', 'config'),
+      path.join('self', '.git', 'config'),
+    ]);
+    expect(hasHeaders(self)).toBe(false);
+    expect(hasHeaders(other)).toBe(false);
+    expect(warnings).toEqual([]);
+  });
+
+  it('cleans a checkout below workDir but not the repository around it', () => {
+    git(repo, 'config', '--local', KEY, VALUE);
+    const inner = path.join(repo, 's', 'self');
+    fs.mkdirSync(inner, { recursive: true });
+    git(inner, 'init', '-q');
+    git(inner, 'config', '--local', KEY, VALUE);
+    removePersistedCredentials(path.join(repo, 's'), warn);
+    expect(hasHeaders(inner)).toBe(false);
+    expect(inRepoConfig(repo)).toContain('job-token-123');
+    expect(warnings).toEqual([]);
+  });
+
+  // GC-226: git submodule foreach lists only checked-out submodules; a
+  // deinit'd one keeps its config under .git/modules.
+  it('cleans the config of a submodule that is not checked out', () => {
+    const sub = addSubmodule(repo, 'lib');
+    git(sub, 'config', '--local', KEY, VALUE);
+    git(repo, 'submodule', 'deinit', '-q', '-f', 'lib');
+    const moduleConfig = path.join(repo, '.git', 'modules', 'lib', 'config');
+    expect(fs.readFileSync(moduleConfig, 'utf-8')).toContain('job-token-123');
+    expect(removePersistedCredentials(repo, warn)).toEqual([
+      path.join('.git', 'modules', 'lib', 'config'),
+    ]);
+    expect(fs.readFileSync(moduleConfig, 'utf-8')).not.toContain('job-token-123');
+    expect(warnings).toEqual([]);
+  });
+
+  it('does not mistake a branch named config for a config file', () => {
+    const sub = addSubmodule(repo, 'lib');
+    git(sub, 'branch', 'config');
+    git(repo, 'submodule', 'deinit', '-q', '-f', 'lib');
+    removePersistedCredentials(repo, warn);
+    expect(warnings).toEqual([]);
+  });
+
+  it('cleans an included file of a submodule that is not checked out', () => {
+    addSubmodule(repo, 'lib');
+    git(repo, 'submodule', 'deinit', '-q', '-f', 'lib');
+    const moduleDir = path.join(repo, '.git', 'modules', 'lib');
+    fs.writeFileSync(path.join(moduleDir, 'auth.cfg'), `[http]\n\textraheader = ${VALUE}\n`);
+    git(moduleDir, 'config', '--file', path.join(moduleDir, 'config'), 'include.path', 'auth.cfg');
+    removePersistedCredentials(repo, warn);
+    expect(fs.readFileSync(path.join(moduleDir, 'auth.cfg'), 'utf-8')).not.toContain(
+      'job-token-123'
+    );
+    expect(warnings).toEqual([]);
+  });
+
+  it('does not mistake a reflog that mentions extraheader for a config file', () => {
+    const sub = addSubmodule(repo, 'lib');
+    git(sub, 'checkout', '-q', '-b', 'config');
+    git(sub, 'commit', '-q', '--allow-empty', '-m', 'set extraheader = nothing');
+    git(repo, 'submodule', 'deinit', '-q', '-f', 'lib');
+    removePersistedCredentials(repo, warn);
+    expect(warnings).toEqual([]);
+  });
+
+  it('finds checkouts behind a symlink or under a dot directory', () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'gc217-'));
+    sources.push(workspace);
+    const real = fs.mkdtempSync(path.join(os.tmpdir(), 'gc217-real-'));
+    sources.push(real);
+    const dotted = path.join(workspace, '.tools');
+    for (const dir of [real, dotted]) {
+      fs.mkdirSync(dir, { recursive: true });
+      git(dir, 'init', '-q');
+      git(dir, 'config', '--local', KEY, VALUE);
+    }
+    fs.symlinkSync(real, path.join(workspace, 'linked'));
+    removePersistedCredentials(workspace, warn);
+    expect(hasHeaders(real)).toBe(false);
+    expect(hasHeaders(dotted)).toBe(false);
+    expect(warnings).toEqual([]);
+  });
+
+  // Another worktree may be another job's checkout: name it, do not edit it.
+  it('warns about, and leaves alone, a header in another worktree', () => {
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+    git(repo, 'config', '--local', 'extensions.worktreeConfig', 'true');
+    const other = path.join(path.dirname(repo), `${path.basename(repo)}-wt`);
+    sources.push(other);
+    git(repo, 'worktree', 'add', '-q', '-b', 'wt', other);
+    git(other, 'config', '--worktree', KEY, VALUE);
+    const worktreeConfig = path.join(
+      repo,
+      '.git',
+      'worktrees',
+      path.basename(other),
+      'config.worktree'
+    );
+    removePersistedCredentials(repo, warn);
+    expect(fs.readFileSync(worktreeConfig, 'utf-8')).toContain('job-token-123');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('another worktree');
+    expect(warnings[0]).not.toContain('job-token-123');
+  });
+
   // git reads an includeIf file only while its condition holds.
   it('warns about an includeIf section in the repository config', () => {
     fs.writeFileSync(path.join(repo, '.git', 'auth.cfg'), `[http]\n\textraheader = ${VALUE}\n`);
