@@ -28,7 +28,7 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # GreenCI runs model-authored test code on this runner. By default
           # checkout leaves the repo token in .git/config, where that code can
@@ -36,9 +36,9 @@ jobs:
           # does not need the stored credential.
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
 
       - run: npm ci
 
@@ -124,7 +124,9 @@ jobs:
   bootstrap:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false # see the note above
       - run: |
           npm ci
           npm run dev &
@@ -241,7 +243,7 @@ With a BYO-LLM provider, the action calls your LLM provider directly from the ru
 GreenCI checks whether Chromium already launches before it runs `playwright install --with-deps chromium`, which can take several minutes. Caching the browser download lets most runs skip that step:
 
 ```yaml
-- uses: actions/cache@v4
+- uses: actions/cache@v6
   with:
     path: ~/.cache/ms-playwright
     key: playwright-${{ runner.os }}-${{ github.run_id }}
@@ -272,10 +274,12 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
         with:
-          node-version: 22
+          persist-credentials: false # these jobs run GreenCI-written tests too
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       # Start your app here, the same way your GreenCI workflow does.
