@@ -9,9 +9,8 @@ import { readPersistedHeaders, removePersistedCredentials } from '../src/git-cre
 const KEY = 'http.https://dev.azure.com/org/project/_git/repo.extraheader';
 const VALUE = 'AUTHORIZATION: bearer job-token-123';
 
-// Run from a git hook (the pre-commit test run), git exports GIT_DIR,
-// GIT_INDEX_FILE and friends for the outer repository; the scratch
-// repositories and the code under test must not inherit them.
+// jest.global-setup.js clears the GIT_* variables a git hook exports; this
+// clears this file's sandbox copy so ISOLATED below starts from the same.
 for (const name of Object.keys(process.env)) {
   if (name.startsWith('GIT_')) delete process.env[name];
 }

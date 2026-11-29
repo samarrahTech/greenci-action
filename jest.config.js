@@ -4,6 +4,7 @@ module.exports = {
   testMatch: ['**/__tests__/**/*.test.ts'],
   collectCoverageFrom: ['src/**/*.ts', '!src/index.ts'],
   setupFiles: ['<rootDir>/jest.setup.js'],
+  globalSetup: '<rootDir>/jest.global-setup.js',
   // @actions/github 8 pulls in Octokit 7, which ships ESM only. The suite is
   // CommonJS, so those packages (and their tiny ESM-only helpers) are compiled
   // to CJS by ts-jest instead of being skipped as node_modules. This keeps

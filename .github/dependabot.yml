@@ -11,6 +11,15 @@ updates:
       interval: weekly
     allow:
       - dependency-type: development
+    ignore:
+      # The action runs on the node24 runtime (engines.node 24.x); Node 26
+      # types would let the typecheck accept APIs that do not exist there.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # TypeScript 7 breaks ts-jest (<7), typescript-eslint (<6.1) and the
+      # ncc build. Remove this once those support it.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       minor-and-patch:
         update-types:
