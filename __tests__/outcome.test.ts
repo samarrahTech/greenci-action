@@ -41,4 +41,48 @@ describe('concludeRun', () => {
     );
     expect(core.setFailed).toHaveBeenCalledWith(expect.not.stringContaining('self-healing'));
   });
+
+  describe('with existing-suite: run', () => {
+    const suite = (passed: number, failed: number) => ({
+      results: [],
+      passed,
+      failed,
+    });
+
+    it('fails the check when a committed spec failed, though every generated test passed', () => {
+      concludeRun(
+        { testsGenerated: 1, testsPassed: 1, testsFailed: 0, existingSuite: suite(3, 1) },
+        config
+      );
+      expect(core.setFailed).toHaveBeenCalledWith(
+        expect.stringContaining('1 committed spec(s) from your existing suite failed')
+      );
+      expect(core.setFailed).not.toHaveBeenCalledWith(
+        expect.stringContaining('after self-healing')
+      );
+    });
+
+    it('names both kinds of failure', () => {
+      concludeRun(
+        { testsGenerated: 2, testsPassed: 1, testsFailed: 1, existingSuite: suite(0, 2) },
+        config
+      );
+      expect(core.setFailed).toHaveBeenCalledWith(
+        expect.stringContaining(
+          '1 test(s) failed after self-healing attempts; 2 committed spec(s) from your existing suite failed'
+        )
+      );
+    });
+
+    it('stays green and logs the suite when it passed', () => {
+      concludeRun(
+        { testsGenerated: 0, testsPassed: 0, testsFailed: 0, existingSuite: suite(4, 0) },
+        config
+      );
+      expect(core.setFailed).not.toHaveBeenCalled();
+      expect(core.info).toHaveBeenCalledWith(
+        expect.stringContaining('4/4 committed specs passing')
+      );
+    });
+  });
 });

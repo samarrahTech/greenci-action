@@ -1,6 +1,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { readExistingTests, formatExistingTestsForAPI } from '../src/existing-tests';
+import {
+  readExistingTests,
+  formatExistingTestsForAPI,
+  listCommittedSpecs,
+} from '../src/existing-tests';
 
 describe('existing-tests', () => {
   const tmpDir = path.join(__dirname, '__tmp_existing_tests__');
@@ -73,5 +77,38 @@ describe('existing-tests', () => {
     it('returns empty array for empty input', () => {
       expect(formatExistingTestsForAPI([])).toEqual([]);
     });
+  });
+
+  describe('listCommittedSpecs', () => {
+    it('lists every spec to run, large ones included, sorted, without node_modules', () => {
+      fs.mkdirSync(path.join(fullTestDir, 'sub'), { recursive: true });
+      fs.mkdirSync(path.join(fullTestDir, 'node_modules', 'pkg'), { recursive: true });
+      fs.writeFileSync(path.join(fullTestDir, 'b.spec.ts'), 'x'.repeat(60 * 1024));
+      fs.writeFileSync(path.join(fullTestDir, 'sub', 'a.test.ts'), 'a');
+      fs.writeFileSync(path.join(fullTestDir, 'auth.setup.ts'), 'setup');
+      fs.writeFileSync(path.join(fullTestDir, 'node_modules', 'pkg', 'x.spec.ts'), 'x');
+
+      expect(listCommittedSpecs(tmpDir, testDir).map((s) => s.filename)).toEqual([
+        'b.spec.ts',
+        path.join('sub', 'a.test.ts'),
+      ]);
+      // The prompt context still skips the large file.
+      expect(readExistingTests(tmpDir, testDir).map((s) => s.filename)).toEqual([
+        path.join('sub', 'a.test.ts'),
+      ]);
+    });
+
+    it('returns nothing when the test dir is missing', () => {
+      expect(listCommittedSpecs(tmpDir, 'nope')).toEqual([]);
+    });
+  });
+
+  it('lists the same suffixes a test path may have (.mts, .mjs)', () => {
+    fs.writeFileSync(path.join(fullTestDir, 'a.spec.mjs'), 'a');
+    fs.writeFileSync(path.join(fullTestDir, 'b.test.mts'), 'b');
+    expect(listCommittedSpecs(tmpDir, testDir).map((s) => s.filename)).toEqual([
+      'a.spec.mjs',
+      'b.test.mts',
+    ]);
   });
 });

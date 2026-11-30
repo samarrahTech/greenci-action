@@ -5,6 +5,7 @@ Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x rele
 ## Unreleased
 
 ### Added
+- **`existing-suite: run`** (opt-in): PR runs also run the specs already committed in `test-dir` that the run did not write, so a change that breaks an existing test shows up on the pull request. They are listed in the PR comment under "Your Existing Suite" and their failures fail the check (`fail-on-test-failure: false` keeps it report-only). They are not healed or changed. New outputs `existing-suite-passed` and `existing-suite-failed` carry the counts. With it set, a PR with no app code changes (for example a dependency bump) still runs the suite. The default, `off`, keeps today's behaviour.
 - The PR comment lists the test titles of each generated spec, so you can see what it checks without opening the file. A passing spec that rewrote a test file already in the repo is marked, so a change to an existing test is not mistaken for a new one.
 
 ### Fixed

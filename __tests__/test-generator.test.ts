@@ -13,6 +13,7 @@ jest.mock('../src/test-runner', () => ({
   ensurePlaywrightConfig: jest.fn().mockReturnValue(null),
   ensureAuthSession: jest.fn().mockResolvedValue({ status: 'ok' }),
   appDownResults: jest.fn(),
+  NO_TESTS_FOUND: jest.requireActual('../src/test-runner').NO_TESTS_FOUND,
 }));
 
 jest.mock('../src/self-healer', () => ({
@@ -31,11 +32,11 @@ jest.mock('../src/assertion-lint', () => ({
   rejectTautologies: jest.fn((tests: unknown[]) => ({ kept: tests, rejected: [] })),
 }));
 import { rejectTautologies } from '../src/assertion-lint';
-import { generateAndRunTests, extractTestTitles } from '../src/test-generator';
+import { generateAndRunTests, extractTestTitles, runExistingSuite } from '../src/test-generator';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { writeTests, runTests } from '../src/test-runner';
+import { writeTests, runTests, ensureAuthSession, appDownResults } from '../src/test-runner';
 import { healFailedTests } from '../src/self-healer';
 
 // Mock @actions/core
@@ -372,5 +373,127 @@ describe('extractTestTitles', () => {
     expect(
       extractTestTitles("test('line1\\nline2 caf\\u00e9 \\u{1F600}', () => {});").titles
     ).toEqual(['line1 line2 café 😀']);
+  });
+});
+
+describe('runExistingSuite', () => {
+  const config = {
+    testDir: 'e2e',
+    baseUrl: 'http://localhost:3000',
+    maxRetries: 2,
+  } as ActionConfig;
+  let workDir: string;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-suite-'));
+    fs.mkdirSync(path.join(workDir, 'e2e', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(workDir, 'e2e', 'login.spec.ts'), "test('login', () => {});");
+    fs.writeFileSync(path.join(workDir, 'e2e', 'sub', 'notes.spec.ts'), "test('notes', () => {});");
+    fs.writeFileSync(path.join(workDir, 'e2e', 'generated.spec.ts'), "test('new', () => {});");
+  });
+  afterEach(() => fs.rmSync(workDir, { recursive: true, force: true }));
+
+  it('runs the committed specs this run did not write and counts them', async () => {
+    (runTests as jest.Mock).mockResolvedValueOnce([
+      { filename: 'e2e/login.spec.ts', passed: true, duration: 1 },
+      { filename: 'e2e/sub/notes.spec.ts', passed: false, duration: 1, error: 'x' },
+    ]);
+
+    const suite = await runExistingSuite(config, workDir, ['generated.spec.ts']);
+
+    const ran = (runTests as jest.Mock).mock.calls[0][0].map((t: GeneratedTest) => t.filename);
+    expect(ran).toEqual(['e2e/login.spec.ts', 'e2e/sub/notes.spec.ts']);
+    expect(suite).toMatchObject({ passed: 1, failed: 1 });
+    expect(ensureAuthSession).not.toHaveBeenCalled();
+  });
+
+  it('signs in first when a committed spec loads the saved session', async () => {
+    fs.writeFileSync(
+      path.join(workDir, 'e2e', 'login.spec.ts'),
+      "test.use({ storageState: 'playwright/.auth/user.json' }); test('x', () => {});"
+    );
+    (ensureAuthSession as jest.Mock).mockResolvedValueOnce({ status: 'ok' });
+    (runTests as jest.Mock).mockResolvedValueOnce([]);
+
+    await runExistingSuite(config, workDir, ['generated.spec.ts']);
+
+    expect(ensureAuthSession).toHaveBeenCalledTimes(1);
+    expect((runTests as jest.Mock).mock.calls[0][3]).toEqual({ rotates: false, stopped: false });
+  });
+
+  it('runs nothing when the sign-in found the app down', async () => {
+    fs.writeFileSync(
+      path.join(workDir, 'e2e', 'login.spec.ts'),
+      "test.use({ storageState: 'playwright/.auth/user.json' }); test('x', () => {});"
+    );
+    const auth = { status: 'unreachable', origin: 'http://localhost:3000', output: 'refused' };
+    (ensureAuthSession as jest.Mock).mockResolvedValueOnce(auth);
+    (appDownResults as jest.Mock).mockReturnValueOnce([
+      {
+        filename: 'login.spec.ts',
+        passed: false,
+        duration: 0,
+        unreachable: 'http://localhost:3000',
+      },
+      { filename: path.join('sub', 'notes.spec.ts'), passed: false, duration: 0 },
+    ]);
+
+    const suite = await runExistingSuite(config, workDir, ['generated.spec.ts']);
+
+    expect(runTests).not.toHaveBeenCalled();
+    expect(suite.failed).toBe(2);
+  });
+
+  it('returns an empty report when every spec was written by this run', async () => {
+    const suite = await runExistingSuite(config, workDir, [
+      'login.spec.ts',
+      'sub/notes.spec.ts',
+      'generated.spec.ts',
+    ]);
+    expect(runTests).not.toHaveBeenCalled();
+    expect(suite).toEqual({ results: [], passed: 0, failed: 0 });
+  });
+
+  it('does not count files the repo config does not collect', async () => {
+    (runTests as jest.Mock).mockResolvedValueOnce([
+      { filename: 'e2e/login.spec.ts', passed: true, duration: 1 },
+      {
+        filename: 'e2e/sub/notes.spec.ts',
+        passed: false,
+        duration: 1,
+        error: 'Error: No tests found.\nMake sure that arguments are regular expressions',
+      },
+    ]);
+    const suite = await runExistingSuite(config, workDir, ['generated.spec.ts']);
+    expect(suite).toEqual({
+      results: [{ filename: 'e2e/login.spec.ts', passed: true, duration: 1 }],
+      passed: 1,
+      failed: 0,
+      notCollected: ['e2e/sub/notes.spec.ts'],
+    });
+  });
+
+  it('runs a nested folder named like the test dir as itself', async () => {
+    fs.mkdirSync(path.join(workDir, 'e2e', 'e2e'));
+    fs.writeFileSync(path.join(workDir, 'e2e', 'e2e', 'deep.spec.ts'), "test('deep', () => {});");
+    (runTests as jest.Mock).mockResolvedValueOnce([]);
+    await runExistingSuite(config, workDir, ['generated.spec.ts']);
+    const ran = (runTests as jest.Mock).mock.calls[0][0].map((t: GeneratedTest) => t.filename);
+    expect(ran).toContain('e2e/e2e/deep.spec.ts');
+  });
+
+  it('reuses the sign-in of the generated run', async () => {
+    fs.writeFileSync(
+      path.join(workDir, 'e2e', 'login.spec.ts'),
+      "test.use({ storageState: 'playwright/.auth/user.json' }); test('x', () => {});"
+    );
+    const session = { rotates: true, stopped: false };
+    (runTests as jest.Mock).mockResolvedValueOnce([]);
+    await runExistingSuite(config, workDir, ['generated.spec.ts'], {
+      auth: { status: 'ok' },
+      session,
+    });
+    expect(ensureAuthSession).not.toHaveBeenCalled();
+    expect((runTests as jest.Mock).mock.calls[0][3]).toBe(session);
   });
 });

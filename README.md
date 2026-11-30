@@ -89,6 +89,7 @@ jobs:
 | `test-dir` | Directory to save generated tests | ❌ | `e2e` |
 | `base-url` | App base URL for E2E tests. When you set it, it replaces `baseURL` from your own `playwright.config` for the run (for example, to test a preview deployment); leave it unset to keep your config's value | ❌ | `http://localhost:3000` |
 | `max-retries` | Max self-healing retries | ❌ | `2` |
+| `existing-suite` | PR runs: `run` also runs the specs already committed in `test-dir` that this run did not write, and lists them in the PR comment under "Your Existing Suite". Their failures fail the check like generated ones (see `fail-on-test-failure`); GreenCI does not heal or change them; files your Playwright config does not collect are left out. Specs run one file at a time, so a large suite adds minutes. `off` runs only the tests written in this run | ❌ | `off` |
 | `auto-commit` | Auto-commit passing tests to PR. `true` or `false`, any casing. An empty or unreadable value (for example an undefined `vars.X`) means no commit, with a warning | ❌ | `true` |
 | `fail-on-test-failure` | Fail the check when generated tests still fail after self-healing (PR runs). `false` reports the failures in the PR comment and keeps the check green | ❌ | `true` |
 | `page-snapshot` | Send Playwright's accessibility snapshot of the failing page with self-heal requests; `false` leaves the snapshot out (the error output, which can quote page text, is still sent; trace uploads are controlled by `project-id`) | ❌ | `true` |
@@ -107,6 +108,8 @@ jobs:
 | `tests-passed` | Number of tests passed |
 | `tests-failed` | Number of tests failed |
 | `report-url` | URL to the PR comment with full report |
+| `existing-suite-passed` | Committed specs that passed (only with `existing-suite: run`) |
+| `existing-suite-failed` | Committed specs that failed (only with `existing-suite: run`; `tests-failed` counts generated tests only) |
 
 ## Examples
 

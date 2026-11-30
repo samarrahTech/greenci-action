@@ -41,6 +41,10 @@ inputs:
     description: "App base URL for E2E tests (default http://localhost:3000). When set, it replaces baseURL from the repo's own Playwright config for this run"
     required: false
     default: ''
+  existing-suite:
+    description: "PR runs: 'run' also runs the specs already committed in test-dir that this run did not write, and reports them in the PR comment. Their failures fail the check like generated ones (see fail-on-test-failure); they are not healed or changed. 'off' runs only the tests written in this run"
+    required: false
+    default: 'off'
   max-retries:
     description: 'Max self-healing retries'
     required: false
@@ -79,6 +83,10 @@ outputs:
     description: 'Number of tests failed'
   report-url:
     description: 'URL to the PR comment with full report'
+  existing-suite-passed:
+    description: "Committed specs that passed (set only with existing-suite: run)"
+  existing-suite-failed:
+    description: "Committed specs that failed (set only with existing-suite: run)"
 
 runs:
   using: 'node24'

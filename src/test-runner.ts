@@ -357,7 +357,7 @@ export function appDownResults(tests: GeneratedTest[], auth: AuthSessionResult):
  * setup (or the app it drives) merely printing those words is not mistaken
  * for it.
  */
-const NO_TESTS_FOUND = /^\s*Error: No tests found/im;
+export const NO_TESTS_FOUND = /^\s*Error: No tests found/im;
 
 /**
  * Run the sign-in setup. The pipeline writes it to <testDir>/auth.setup.ts,

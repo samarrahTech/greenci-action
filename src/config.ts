@@ -1,5 +1,5 @@
 import * as core from '@actions/core';
-import { ActionConfig, LLMProvider, OperationMode } from './types';
+import { ActionConfig, ExistingSuiteMode, LLMProvider, OperationMode } from './types';
 
 /**
  * Boolean action input, any YAML casing. Both failure modes take the caller's
@@ -18,6 +18,18 @@ function booleanInput(name: string, safe: boolean, whenSafe: string): boolean {
       : `${name} must be 'true' or 'false' — ${whenSafe}`
   );
   return safe;
+}
+
+/** `existing-suite`: anything but 'run' or 'off' warns and means 'off' (today's behaviour). */
+function existingSuiteInput(): ExistingSuiteMode {
+  const raw = core.getInput('existing-suite').trim().toLowerCase();
+  if (raw === 'run' || raw === 'off') return raw;
+  core.warning(
+    raw === ''
+      ? 'existing-suite was passed an empty value (an undefined variable?) — not running the committed suite'
+      : "existing-suite must be 'run' or 'off' — not running the committed suite"
+  );
+  return 'off';
 }
 
 export function getConfig(): ActionConfig {
@@ -85,5 +97,6 @@ export function getConfig(): ActionConfig {
     mode,
     cypressDir: core.getInput('cypress-dir') || 'cypress/e2e',
     journeys,
+    existingSuite: existingSuiteInput(),
   };
 }

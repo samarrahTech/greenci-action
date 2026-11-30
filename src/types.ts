@@ -2,6 +2,9 @@ import type { RejectedTest } from './assertion-lint';
 
 export type OperationMode = 'generate' | 'generate-only' | 'migrate' | 'bootstrap';
 
+/** PR runs: also run the specs already committed in test-dir ('run'), or not ('off'). */
+export type ExistingSuiteMode = 'off' | 'run';
+
 export interface ActionConfig {
   apiKey: string;
   llmProvider: LLMProvider;
@@ -20,6 +23,8 @@ export interface ActionConfig {
   mode: OperationMode;
   cypressDir: string;
   journeys: string;
+  /** PR runs only. Unset means 'off'. */
+  existingSuite?: ExistingSuiteMode;
 }
 
 export type LLMProvider =
@@ -127,6 +132,15 @@ export interface TestDetail {
   replacedExisting: boolean;
 }
 
+/** The committed specs a PR run ran besides the ones it wrote (existing-suite: run). */
+export interface ExistingSuiteReport {
+  results: TestResult[];
+  passed: number;
+  failed: number;
+  /** Spec files Playwright reported "No tests found" for: the repo's config does not run them. */
+  notCollected?: string[];
+}
+
 export interface RunReport {
   testsGenerated: number;
   testsPassed: number;
@@ -148,6 +162,10 @@ export interface RunReport {
   generationError?: string;
   /** Per spec filename (as in `tests`): its test titles and whether it replaced a committed file. */
   testDetails?: Record<string, TestDetail>;
+  /** Set when existing-suite is 'run': the committed specs this run did not write. */
+  existingSuite?: ExistingSuiteReport;
+  /** The PR changed no file GreenCI writes tests for, so none were generated. */
+  noTestableChanges?: boolean;
 }
 
 /** What a generate call produced. Zero tests is normal when either note is set. */
