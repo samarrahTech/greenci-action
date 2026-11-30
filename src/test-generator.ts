@@ -1,10 +1,13 @@
 import * as core from '@actions/core';
+import * as fs from 'fs';
 import { resolveTestPath } from './safe-paths';
+import { clipEnd } from './results-uploader';
 import {
   ActionConfig,
   ChangeContext,
   GeneratedTest,
   ILLMClient,
+  TestDetail,
   TestResult,
   RunReport,
 } from './types';
@@ -21,6 +24,59 @@ import {
 import { healFailedTests } from './self-healer';
 import { readExistingTests, formatExistingTestsForAPI } from './existing-tests';
 import { rejectTautologies } from './assertion-lint';
+
+const MAX_TITLES = 10;
+const MAX_TITLE_LENGTH = 120;
+
+// test('...') and test.only/skip/fixme/fail/slow('...'); not test.describe,
+// use or step, and not a method that happens to be called test (/re/.test(s)).
+const TEST_TITLE =
+  /(?<![\w$.])test(?:\.(?:only|skip|fixme|fail|slow))?\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
+
+/** Decode a string literal's escapes, as Playwright would show the title. */
+function unescapeTitle(raw: string): string {
+  return raw.replace(/\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)/g, (_, e: string) => {
+    if (e.startsWith('u{')) {
+      const cp = parseInt(e.slice(2, -1), 16);
+      return cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    }
+    if (e.length > 1) return String.fromCharCode(parseInt(e.slice(1), 16));
+    return e === 'n' || e === 'r' || e === 't' ? ' ' : e;
+  });
+}
+
+/**
+ * The titles of a spec's tests, so a reviewer can see what each generated
+ * file claims to check without opening the diff. Read from the source with a
+ * regex: a title built at runtime (a variable, a template with ${...}) is
+ * skipped rather than guessed.
+ */
+export function extractTestTitles(code: string): Omit<TestDetail, 'replacedExisting'> {
+  // Commented-out tests are not tests.
+  const live = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const all: string[] = [];
+  for (const m of live.matchAll(TEST_TITLE)) {
+    if (m[1] === '`' && m[2].includes('${')) continue;
+    const title = unescapeTitle(m[2]).trim();
+    if (title) all.push(clipEnd(title, MAX_TITLE_LENGTH));
+  }
+  return { titles: all.slice(0, MAX_TITLES), moreTitles: Math.max(0, all.length - MAX_TITLES) };
+}
+
+/**
+ * Titles of the version on disk: after a heal that is the healed spec, and
+ * after heals that all failed it is the last attempt, which is what the
+ * reported failure ran.
+ */
+function detailFor(test: GeneratedTest, absolute: string, replacedExisting: boolean): TestDetail {
+  let code = test.code;
+  try {
+    code = fs.readFileSync(absolute, 'utf-8');
+  } catch {
+    // keep the generated code
+  }
+  return { ...extractTestTitles(code), replacedExisting };
+}
 
 export async function generateAndRunTests(
   context: ChangeContext,
@@ -74,6 +130,20 @@ export async function generateAndRunTests(
     };
   }
 
+  // Which targets already exist, before writing replaces them: the prompt
+  // lets the model update a spec in place (a person's, or one GreenCI
+  // committed on an earlier push), and the reviewer should know a file was
+  // rewritten, not added.
+  const preexisting = new Set<string>();
+  for (const t of generatedTests) {
+    try {
+      const resolved = resolveTestPath(workDir, config.testDir, t.filename);
+      if (fs.existsSync(resolved.absolute)) preexisting.add(resolved.absolute);
+    } catch {
+      // writeTests reports and drops it
+    }
+  }
+
   // 2. Write tests to disk. writeTests drops any test whose filename failed
   // validation, so report from what actually landed — not from what the model
   // proposed — or the PR comment claims tests that do not exist on disk.
@@ -93,6 +163,20 @@ export async function generateAndRunTests(
       return false;
     }
   });
+
+  // Filled from disk once the specs are final (after healing).
+  const describe = (): Record<string, TestDetail> => {
+    const details: Record<string, TestDetail> = {};
+    for (const t of writtenTests) {
+      try {
+        const absolute = resolveTestPath(workDir, config.testDir, t.filename).absolute;
+        details[t.filename] = detailFor(t, absolute, preexisting.has(absolute));
+      } catch {
+        // not written: no detail
+      }
+    }
+    return details;
+  };
 
   if (writtenTests.length !== generatedTests.length) {
     core.warning(
@@ -117,6 +201,7 @@ export async function generateAndRunTests(
       })),
       committedFiles: [],
       rejectedTests,
+      testDetails: describe(),
     };
   }
 
@@ -190,5 +275,6 @@ export async function generateAndRunTests(
     healedTests,
     suspectedBugs,
     rejectedTests,
+    testDetails: describe(),
   };
 }

@@ -31,7 +31,12 @@ jest.mock('../src/assertion-lint', () => ({
   rejectTautologies: jest.fn((tests: unknown[]) => ({ kept: tests, rejected: [] })),
 }));
 import { rejectTautologies } from '../src/assertion-lint';
-import { generateAndRunTests } from '../src/test-generator';
+import { generateAndRunTests, extractTestTitles } from '../src/test-generator';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { writeTests, runTests } from '../src/test-runner';
+import { healFailedTests } from '../src/self-healer';
 
 // Mock @actions/core
 jest.mock('@actions/core', () => ({
@@ -240,5 +245,132 @@ describe('generateAndRunTests', () => {
     };
     const report = await generateAndRunTests(mockContext, mockConfig, client, '/tmp');
     expect(report.generationError).toBe('the model returned no usable test code twice');
+  });
+
+  describe('test details for the PR comment', () => {
+    let workDir: string;
+    beforeEach(() => {
+      workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-details-'));
+      fs.mkdirSync(path.join(workDir, 'e2e'));
+    });
+    afterEach(() => fs.rmSync(workDir, { recursive: true, force: true }));
+
+    const spec = (filename: string, code: string): GeneratedTest => ({
+      filename,
+      code,
+      description: '',
+      confidence: 0.8,
+    });
+    const client = (tests: GeneratedTest[]): ILLMClient => ({
+      generateTests: jest.fn().mockResolvedValue({ tests }),
+      healTest: jest.fn(),
+    });
+
+    it('records titles and which specs replaced a committed file', async () => {
+      fs.writeFileSync(path.join(workDir, 'e2e', 'old.spec.ts'), '// committed by a person');
+      const tests = [
+        spec('old.spec.ts', "test('keeps the old flow working', async () => {});"),
+        spec('new.spec.ts', "test('adds a note', async () => {});"),
+      ];
+      (writeTests as jest.Mock).mockImplementationOnce(async (ts: GeneratedTest[]) =>
+        ts.map((t) => {
+          const file = path.join(workDir, 'e2e', t.filename);
+          fs.writeFileSync(file, t.code);
+          return file;
+        })
+      );
+      (runTests as jest.Mock).mockResolvedValueOnce([
+        { filename: 'old.spec.ts', passed: true, duration: 1 },
+        { filename: 'new.spec.ts', passed: true, duration: 1 },
+      ]);
+
+      const report = await generateAndRunTests(mockContext, mockConfig, client(tests), workDir);
+
+      expect(report.testDetails).toEqual({
+        'old.spec.ts': {
+          titles: ['keeps the old flow working'],
+          moreTitles: 0,
+          replacedExisting: true,
+        },
+        'new.spec.ts': { titles: ['adds a note'], moreTitles: 0, replacedExisting: false },
+      });
+    });
+
+    it('describes the healed version of a spec', async () => {
+      const tests = [spec('a.spec.ts', "test('first try', async () => {});")];
+      const file = path.join(workDir, 'e2e', 'a.spec.ts');
+      (writeTests as jest.Mock).mockImplementationOnce(async (ts: GeneratedTest[]) => {
+        fs.writeFileSync(file, ts[0].code);
+        return [file];
+      });
+      (runTests as jest.Mock).mockResolvedValueOnce([
+        { filename: 'a.spec.ts', passed: false, duration: 1, error: 'x' },
+      ]);
+      // The healer writes each attempt to disk; the comment describes that file.
+      (healFailedTests as jest.Mock).mockImplementationOnce(async () => {
+        fs.writeFileSync(file, "test('healed title', async () => {});");
+        return {
+          healed: [spec('a.spec.ts', "test('healed title', async () => {});")],
+          results: [{ filename: 'a.spec.ts', passed: true, duration: 1 }],
+          suspectedBugs: [],
+          authBlocked: [],
+        };
+      });
+
+      const report = await generateAndRunTests(mockContext, mockConfig, client(tests), workDir);
+
+      expect(report.testDetails?.['a.spec.ts'].titles).toEqual(['healed title']);
+    });
+  });
+});
+
+describe('extractTestTitles', () => {
+  it('reads test() and its modifiers, not describe, use or step', () => {
+    const code = `
+      test.describe('Notes', () => {
+        test.use({ storageState: 'x' });
+        test('adds a note', async ({ page }) => {
+          await test.step('open', async () => {});
+        });
+        test.skip("skips \\"quoted\\" one", async () => {});
+        test.fixme(\`template title\`, async () => {});
+      });`;
+    expect(extractTestTitles(code)).toEqual({
+      titles: ['adds a note', 'skips "quoted" one', 'template title'],
+      moreTitles: 0,
+    });
+  });
+
+  it('skips titles built at runtime', () => {
+    expect(
+      extractTestTitles('test(`opens ${name}`, () => {}); test(name, () => {});').titles
+    ).toEqual([]);
+  });
+
+  it('caps the count and the length', () => {
+    const code = Array.from(
+      { length: 12 },
+      (_, i) => `test('t${i} ${'x'.repeat(200)}', () => {});`
+    ).join('\n');
+    const { titles, moreTitles } = extractTestTitles(code);
+    expect(titles).toHaveLength(10);
+    expect(moreTitles).toBe(2);
+    expect(titles[0].length).toBe(120);
+    expect(titles[0].endsWith('…')).toBe(true);
+  });
+
+  it('ignores RegExp.test calls and commented-out tests', () => {
+    const code = [
+      "test('real one', async () => { expect(/^\\d+$/.test('123')).toBe(true); });",
+      "// test('old flow', async () => {});",
+      "/* test('older flow', async () => {}); */",
+    ].join('\n');
+    expect(extractTestTitles(code).titles).toEqual(['real one']);
+  });
+
+  it('decodes escapes the way the title reads', () => {
+    expect(
+      extractTestTitles("test('line1\\nline2 caf\\u00e9 \\u{1F600}', () => {});").titles
+    ).toEqual(['line1 line2 café 😀']);
   });
 });
