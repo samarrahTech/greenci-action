@@ -24,6 +24,7 @@ jest.mock('../src/test-runner');
 jest.mock('../src/self-healer');
 jest.mock('../src/dev-dependency');
 import * as devDependency from '../src/dev-dependency';
+import { fetchPages } from '../src/bootstrap-context';
 jest.mock('../src/existing-tests', () => ({
   ...jest.requireActual('../src/existing-tests'),
   readExistingTests: jest.fn(),
@@ -222,6 +223,45 @@ describe('runBootstrap — auth scaffold + config commit', () => {
       suspectedBugs: [],
       authBlocked: [],
     });
+  });
+
+  // Pages are rendered in a browser, so Playwright must be there first.
+  it('installs Playwright before capturing pages, and captures from the repo', async () => {
+    const order: string[] = [];
+    (testRunner.ensurePlaywright as jest.Mock).mockImplementationOnce(async () => {
+      order.push('ensurePlaywright');
+      return false;
+    });
+    (fetchPages as jest.Mock).mockImplementationOnce(async () => {
+      order.push('fetchPages');
+      return [];
+    });
+    (authScaffold.writeAuthScaffold as jest.Mock).mockReturnValue({
+      path: '/work/e2e/auth.setup.ts',
+      created: true,
+    });
+
+    await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
+
+    expect(order).toEqual(['ensurePlaywright', 'fetchPages']);
+    expect(fetchPages).toHaveBeenCalledWith(config.baseUrl, expect.any(Array), '/work');
+    expect(testRunner.ensurePlaywright).toHaveBeenCalledTimes(1);
+  });
+
+  it('captures with fetch when the early Playwright install fails, and installs again later', async () => {
+    (testRunner.ensurePlaywright as jest.Mock)
+      .mockRejectedValueOnce(new Error('npm ERR! network'))
+      .mockResolvedValueOnce(false);
+    (authScaffold.writeAuthScaffold as jest.Mock).mockReturnValue({
+      path: '/work/e2e/auth.setup.ts',
+      created: true,
+    });
+
+    await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
+
+    expect(fetchPages).toHaveBeenCalledWith(config.baseUrl, expect.any(Array), undefined);
+    expect(testRunner.ensurePlaywright).toHaveBeenCalledTimes(2);
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('npm ERR! network'));
   });
 
   // GC-027: a generated spec with no falsifiable assertion never reaches

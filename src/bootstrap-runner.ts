@@ -63,8 +63,23 @@ export async function runBootstrap(
   const journeys = parseJourneys(config.journeys);
   core.info(`🧭 Bootstrapping suite for ${journeys.length} journey(s)`);
 
-  core.info('📄 Capturing rendered pages for selector grounding...');
-  const pages = await fetchPages(config.baseUrl, journeys);
+  // Zero-test repos won't have Playwright yet. Installed before the capture
+  // so the pages can be rendered in a browser (see fetchPages). An install
+  // that fails here is retried below, where it has always been fatal; the
+  // capture then falls back to fetch().
+  let installedPlaywright = false;
+  let playwrightReady = true;
+  try {
+    installedPlaywright = await ensurePlaywright(workDir);
+  } catch (err) {
+    playwrightReady = false;
+    core.warning(
+      `Could not install Playwright before capturing pages (${err instanceof Error ? err.message : err}); capturing the server's HTML instead`
+    );
+  }
+
+  core.info('📄 Capturing pages for selector grounding...');
+  const pages = await fetchPages(config.baseUrl, journeys, playwrightReady ? workDir : undefined);
   if (pages.length === 0) {
     core.warning(
       `Could not fetch any pages from ${config.baseUrl} — is your app running in CI? ` +
@@ -135,8 +150,8 @@ export async function runBootstrap(
     );
   }
 
-  // Zero-test repos won't have Playwright or a config yet — set them up
-  const installedPlaywright = await ensurePlaywright(workDir);
+  if (!playwrightReady) installedPlaywright = await ensurePlaywright(workDir);
+  // Zero-test repos won't have a config yet — set one up.
   // This config may be committed (auth) or shown in the PR: give it the
   // local-run webServer block when the repo tells us how to start the app.
   const configSource = ensurePlaywrightConfig(
