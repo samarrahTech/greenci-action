@@ -1,4 +1,4 @@
-import { createLLMClient } from '../src/llm-client';
+import { createLLMClient, healDiff, MAX_HEAL_DIFF } from '../src/llm-client';
 import { ActionConfig, ChangeContext } from '../src/types';
 
 jest.mock('@actions/core');
@@ -279,6 +279,57 @@ describe('GreenCIClient', () => {
       expect(body.pageSnapshot).toBe('- textbox "Vendor"');
     });
 
+    it('sends the PR diff so the hosted healer can judge whether the change broke the app', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          test: { filename: 'e2e/a.spec.ts', code: 'x', description: '', confidence: 1 },
+        }),
+      });
+
+      await client.healTest(
+        {
+          test: { filename: 'e2e/a.spec.ts', code: 'broken', description: '', confidence: 0.5 },
+          error: 'timeout',
+          attempt: 1,
+          context: {
+            ...mockContext,
+            modifiedFiles: [
+              { filename: 'src/a.ts', status: 'modified', additions: 1, deletions: 0, patch: '+a' },
+              { filename: 'src/b.png', status: 'added', additions: 0, deletions: 0 },
+              { filename: 'src/c.ts', status: 'modified', additions: 0, deletions: 1, patch: '-c' },
+            ],
+          },
+        },
+        mockConfig
+      );
+
+      const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+      expect(body.context.diff).toBe('+a\n-c');
+    });
+
+    it('leaves the diff out when the run has none (bootstrap heals)', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          test: { filename: 'e2e/a.spec.ts', code: 'x', description: '', confidence: 1 },
+        }),
+      });
+
+      await client.healTest(
+        {
+          test: { filename: 'e2e/a.spec.ts', code: 'broken', description: '', confidence: 0.5 },
+          error: 'timeout',
+          attempt: 1,
+          context: { routes: [], components: [], apiEndpoints: [], modifiedFiles: [], summary: '' },
+        },
+        mockConfig
+      );
+
+      const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+      expect('diff' in body.context).toBe(false);
+    });
+
     it('sends context arrays as strings, matching the API schema', async () => {
       (global.fetch as jest.Mock).mockResolvedValue({
         ok: true,
@@ -376,5 +427,41 @@ describe('GreenCIClient', () => {
       const result = await client.migrateTest!('cy source', 'static code', mockConfig);
       expect(result).toBe('static code');
     });
+  });
+});
+
+describe('healDiff', () => {
+  const ctx = (patches: string[]): ChangeContext => ({
+    routes: [],
+    components: [],
+    apiEndpoints: [],
+    modifiedFiles: patches.map((patch, i) => ({
+      filename: `f${i}.ts`,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch,
+    })),
+    summary: '',
+  });
+
+  it('returns a short diff unchanged', () => {
+    expect(healDiff(ctx(['+one', '+two']))).toBe('+one\n+two');
+  });
+
+  it('cuts a long diff at a line break and marks it', () => {
+    const line = '+' + 'x'.repeat(99);
+    const diff = healDiff(ctx([Array(400).fill(line).join('\n')]))!;
+    expect(diff.endsWith('\n… (diff truncated)')).toBe(true);
+    const kept = diff.slice(0, -'\n… (diff truncated)'.length);
+    expect(kept.length).toBeLessThanOrEqual(MAX_HEAL_DIFF);
+    expect(kept.split('\n').every((l) => l === line)).toBe(true);
+  });
+
+  it('never splits a surrogate pair when one line is longer than the cap', () => {
+    const diff = healDiff(ctx(['+' + 'a'.repeat(MAX_HEAL_DIFF - 2) + '😀' + 'b'.repeat(10)]))!;
+    const kept = diff.slice(0, -'\n… (diff truncated)'.length);
+    expect(kept.length).toBe(MAX_HEAL_DIFF - 1);
+    expect(/[\uD800-\uDBFF]$/.test(kept)).toBe(false);
   });
 });
