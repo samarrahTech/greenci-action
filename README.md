@@ -112,7 +112,7 @@ jobs:
 
 ### Bootstrap: generate a foundational suite for an app with no tests
 
-You don't need to wait for PRs — describe your critical journeys in plain English and run once (e.g. via `workflow_dispatch`). GreenCI captures the rendered HTML of your key pages for real selectors, generates a spec per journey, runs and heals the suite against your app, and **opens a PR** with the verified-passing tests. Journeys behind a login get a ready-made sign-in setup — see below.
+You don't need to wait for PRs — describe your critical journeys in plain English and run once (e.g. via `workflow_dispatch`). GreenCI fetches the HTML your server returns for your key pages to ground its selectors, generates a spec per journey, runs and heals the suite against your app, and **opens a PR** with the verified-passing tests. Journeys behind a login get a ready-made sign-in setup — see below.
 
 ```yaml
 name: GreenCI Bootstrap
@@ -147,7 +147,7 @@ jobs:
 
 > **One-time repo setting:** for the action to open the PR, enable **Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests"** (off by default on GitHub). If you forget, the suite is still committed to a `greenci/bootstrap-*` branch and the error tells you what to do.
 
-Mention URL paths in a journey (like `/login`) and GreenCI fetches that page's rendered HTML so selectors are grounded in your real DOM. After the bootstrap PR merges, the default `generate` mode keeps the suite growing with every PR.
+Mention URL paths in a journey (like `/login`) and GreenCI fetches that page's HTML, signed out and without running its JavaScript, so selectors are grounded in your real markup. An app that builds its pages in the browser (most Vite, Lovable and Bolt apps) returns little more than an empty root element, so its first specs rely more on the journey wording and on self-healing, which reads the live page from the browser. After the bootstrap PR merges, the default `generate` mode adds tests for what each PR changes; it runs and heals only the specs it writes in that run, and your merged suite runs in your own CI as plain Playwright.
 
 #### Journeys behind a login
 
@@ -368,7 +368,7 @@ GreenCI posts a detailed summary comment on your PR:
 - The PR diff (patch hunks of changed files) and the list of changed file paths
 - Detected routes, component names, and API endpoint signatures
 - The contents of your existing E2E test files (so generated tests match your conventions)
-- On bootstrap: the rendered HTML of the app pages your journeys name (fetched without signing in)
+- On bootstrap: the HTML your server returns for the app pages your journeys name (fetched without signing in and without running the page's JavaScript)
 - On self-heal: the failing test's code, its error output, and Playwright's accessibility snapshot of the page the test had reached when it failed, with the path of the test's last `page.goto` before the failing line when the source shows one (roles, labels and visible text, which can include the test user's data on signed-in pages; capped at 8,000 characters; the snapshot itself is not stored, but the heal verdict's short reasoning, which is stored and shown in the PR report, can quote it; set `page-snapshot: false` to leave the snapshot out; Playwright's error output can still quote text from the page)
 - On migrate: your Cypress test source
 - If `project-id` is set: Playwright trace archives for the dashboard (these hold DOM snapshots and screenshots of failing pages, whatever `page-snapshot` is set to)
