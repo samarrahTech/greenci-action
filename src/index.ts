@@ -8,6 +8,7 @@ import { generateAndRunTests, runExistingSuite, type RunState } from './test-gen
 import { commitTests } from './git-ops';
 import { postReport } from './pr-reporter';
 import { runMigration, buildMigrationReportBody } from './migrator';
+import { runConvertedSpecs } from './migration-verifier';
 import { uploadTraces } from './trace-uploader';
 import { uploadResults } from './results-uploader';
 import { runBootstrap } from './bootstrap-runner';
@@ -54,6 +55,8 @@ async function run(): Promise<void> {
       const llmClient = createLLMClient(config);
       const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
       const report = await runMigration(config, llmClient, workDir);
+      // Report only: the commit below is the same whatever the run says.
+      await runConvertedSpecs(report, config, workDir);
 
       // Commit and report — only if running in a PR context
       let prContext: ReturnType<typeof getPRContext> | null = null;
