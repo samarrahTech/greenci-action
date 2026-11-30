@@ -17,7 +17,7 @@ import { getConfig } from '../src/config';
 import { getPRContext, getChangedFiles, filterTestableFiles } from '../src/diff-parser';
 import { buildChangeContext } from '../src/context-builder';
 import { createLLMClient } from '../src/llm-client';
-import { generateAndRunTests } from '../src/test-generator';
+import { generateAndRunTests, runExistingSuite } from '../src/test-generator';
 import { commitTests } from '../src/git-ops';
 import { postReport } from '../src/pr-reporter';
 import { runMigration, buildMigrationReportBody } from '../src/migrator';
@@ -141,5 +141,58 @@ describe('index (run)', () => {
     });
     await executeRun();
     expect(core.setFailed).toHaveBeenCalledWith('Bad config');
+  });
+
+  describe('existing-suite', () => {
+    const suite = { results: [], passed: 0, failed: 0 };
+
+    it('does not run the committed suite by default', async () => {
+      await executeRun();
+      expect(runExistingSuite).not.toHaveBeenCalled();
+    });
+
+    it('runs it after the generated tests, skipping the ones this run reported', async () => {
+      // No api-key: the results upload would otherwise outlast executeRun's wait.
+      (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, apiKey: '', existingSuite: 'run' });
+      (runExistingSuite as jest.Mock).mockResolvedValue(suite);
+      await executeRun();
+      expect(runExistingSuite).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.any(String),
+        ['e2e/app.spec.ts'],
+        expect.any(Object)
+      );
+      // One sign-in state for both runs.
+      expect((generateAndRunTests as jest.Mock).mock.calls[0][4]).toBe(
+        (runExistingSuite as jest.Mock).mock.calls[0][3]
+      );
+      expect((postReport as jest.Mock).mock.calls[0][2].existingSuite).toBe(suite);
+      expect(core.setOutput).toHaveBeenCalledWith('existing-suite-failed', '0');
+    });
+
+    it('still runs it when no testable file changed', async () => {
+      (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, existingSuite: 'run' });
+      (runExistingSuite as jest.Mock).mockResolvedValue(suite);
+      (filterTestableFiles as jest.Mock).mockReturnValue([]);
+      await executeRun();
+      expect(generateAndRunTests).not.toHaveBeenCalled();
+      expect(runExistingSuite).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.any(String),
+        [],
+        expect.any(Object)
+      );
+      expect((postReport as jest.Mock).mock.calls[0][2].noTestableChanges).toBe(true);
+    });
+
+    it('is not run in generate-only mode', async () => {
+      (getConfig as jest.Mock).mockReturnValue({
+        ...mockConfig,
+        mode: 'generate-only',
+        existingSuite: 'run',
+      });
+      await executeRun();
+      expect(runExistingSuite).not.toHaveBeenCalled();
+    });
   });
 });

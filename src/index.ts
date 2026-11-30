@@ -4,7 +4,7 @@ import { getConfig } from './config';
 import { getPRContext, getChangedFiles, filterTestableFiles } from './diff-parser';
 import { buildChangeContext } from './context-builder';
 import { createLLMClient } from './llm-client';
-import { generateAndRunTests } from './test-generator';
+import { generateAndRunTests, runExistingSuite, type RunState } from './test-generator';
 import { commitTests } from './git-ops';
 import { postReport } from './pr-reporter';
 import { runMigration, buildMigrationReportBody } from './migrator';
@@ -14,6 +14,7 @@ import { runBootstrap } from './bootstrap-runner';
 import { resolveTestPath } from './safe-paths';
 import { removeBaseUrlOverride } from './test-runner';
 import { concludeRun } from './outcome';
+import type { RunReport } from './types';
 
 async function run(): Promise<void> {
   try {
@@ -107,7 +108,10 @@ async function run(): Promise<void> {
     const testableFiles = filterTestableFiles(allFiles);
     core.info(`Found ${allFiles.length} changed files, ${testableFiles.length} testable`);
 
-    if (testableFiles.length === 0) {
+    // existing-suite: run still runs the committed suite when nothing testable
+    // changed: a dependency or config bump can break the app too.
+    const runSuite = config.existingSuite === 'run' && config.mode === 'generate';
+    if (testableFiles.length === 0 && !runSuite) {
       core.info('No testable files changed. Skipping test generation.');
       core.setOutput('tests-generated', '0');
       core.setOutput('tests-passed', '0');
@@ -115,15 +119,44 @@ async function run(): Promise<void> {
       return;
     }
 
-    // 3. Build context
-    core.info('🔍 Analyzing changes...');
-    const changeContext = buildChangeContext(testableFiles);
-    core.info(changeContext.summary);
-
-    // 4. Generate and run tests
-    const llmClient = createLLMClient(config);
     const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
-    const report = await generateAndRunTests(changeContext, config, llmClient, workDir);
+    const state: RunState = {};
+    let report: RunReport;
+    if (testableFiles.length === 0) {
+      core.info(
+        'No testable files changed. Skipping test generation; running the committed suite.'
+      );
+      report = {
+        testsGenerated: 0,
+        testsPassed: 0,
+        testsFailed: 0,
+        testsHealed: 0,
+        filesChanged: [],
+        duration: 0,
+        tests: [],
+        committedFiles: [],
+        noTestableChanges: true,
+      };
+    } else {
+      // 3. Build context
+      core.info('🔍 Analyzing changes...');
+      const changeContext = buildChangeContext(testableFiles);
+      core.info(changeContext.summary);
+
+      // 4. Generate and run tests
+      const llmClient = createLLMClient(config);
+      report = await generateAndRunTests(changeContext, config, llmClient, workDir, state);
+    }
+
+    // 4b. The committed specs this run did not write (opt-in).
+    if (runSuite) {
+      report.existingSuite = await runExistingSuite(
+        config,
+        workDir,
+        report.tests.map((t) => t.filename),
+        state
+      );
+    }
 
     // 5. Commit passing tests
     if (config.autoCommit && token && report.testsPassed > 0) {
@@ -177,6 +210,10 @@ async function run(): Promise<void> {
     core.setOutput('tests-generated', String(report.testsGenerated));
     core.setOutput('tests-passed', String(report.testsPassed));
     core.setOutput('tests-failed', String(report.testsFailed));
+    if (report.existingSuite) {
+      core.setOutput('existing-suite-passed', String(report.existingSuite.passed));
+      core.setOutput('existing-suite-failed', String(report.existingSuite.failed));
+    }
 
     concludeRun(report, config);
   } catch (error) {

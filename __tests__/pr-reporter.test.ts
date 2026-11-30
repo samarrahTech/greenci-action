@@ -1,5 +1,5 @@
 import * as github from '@actions/github';
-import { postReport } from '../src/pr-reporter';
+import { postReport, fitComment } from '../src/pr-reporter';
 import { PRContext, RunReport } from '../src/types';
 
 jest.mock('@actions/github');
@@ -257,6 +257,132 @@ describe('postReport', () => {
       expect(body).toContain('## ⚠️ GreenCI E2E Test Report');
       expect(body).toContain('could not generate tests for this diff');
       expect(body).toContain('Your PR did not cause this');
+    });
+  });
+
+  describe('existing suite section', () => {
+    const bodyOf = async (r: RunReport) => {
+      mockOctokit.rest.issues.listComments.mockResolvedValue({ data: [] });
+      mockOctokit.rest.issues.createComment.mockResolvedValue({ data: { html_url: 'url' } });
+      await postReport('mock-token', prContext, r);
+      return mockOctokit.rest.issues.createComment.mock.calls[0][0].body as string;
+    };
+    const green: RunReport = {
+      ...report,
+      testsFailed: 0,
+      testsPassed: 2,
+      testsGenerated: 2,
+      tests: report.tests.slice(0, 2),
+    };
+
+    it('lists failing committed specs with their error and folds the passing ones', async () => {
+      const body = await bodyOf({
+        ...green,
+        existingSuite: {
+          results: [
+            { filename: 'login.spec.ts', passed: true, duration: 1000 },
+            {
+              filename: 'notes.spec.ts',
+              passed: false,
+              duration: 2000,
+              error: 'locator not found',
+            },
+          ],
+          passed: 1,
+          failed: 1,
+        },
+      });
+      expect(body).toContain('## ⚠️ GreenCI E2E Test Report');
+      expect(body).toContain('| Existing Suite | ✅ 1 passed, ❌ 1 failed |');
+      expect(body).toContain('### 🧪 Your Existing Suite');
+      expect(body).toContain('- ❌ `notes.spec.ts` (2.0s)');
+      expect(body).toContain('locator not found');
+      expect(body).toContain('GreenCI did not change these specs');
+      expect(body).toContain('<details><summary>Passing (1)</summary>\n\n- ✅ `login.spec.ts`');
+    });
+
+    it('shows a green report when nothing was generated and the suite passed', async () => {
+      const body = await bodyOf({
+        ...green,
+        noTestableChanges: true,
+        testsGenerated: 0,
+        testsPassed: 0,
+        tests: [],
+        existingSuite: {
+          results: [{ filename: 'login.spec.ts', passed: true, duration: 1000 }],
+          passed: 1,
+          failed: 0,
+        },
+      });
+      expect(body).toContain('## ✅ GreenCI E2E Test Report');
+      expect(body).not.toContain('GreenCI did not change these specs');
+    });
+
+    it('says so when there were no other committed specs', async () => {
+      const body = await bodyOf({ ...green, existingSuite: { results: [], passed: 0, failed: 0 } });
+      expect(body).toContain('No other committed specs were found');
+      expect(body).not.toContain('| Existing Suite |');
+    });
+  });
+
+  describe('existing suite limits', () => {
+    const bodyOf = async (r: RunReport) => {
+      mockOctokit.rest.issues.listComments.mockResolvedValue({ data: [] });
+      mockOctokit.rest.issues.createComment.mockResolvedValue({ data: { html_url: 'url' } });
+      await postReport('mock-token', prContext, r);
+      return mockOctokit.rest.issues.createComment.mock.calls[0][0].body as string;
+    };
+
+    it('still warns when generation produced nothing and the suite ran', async () => {
+      const body = await bodyOf({
+        ...report,
+        testsGenerated: 0,
+        testsPassed: 0,
+        testsFailed: 0,
+        tests: [],
+        existingSuite: { results: [], passed: 0, failed: 0 },
+      });
+      expect(body).toContain('## ⚠️ GreenCI E2E Test Report');
+    });
+
+    it('caps the failing list and the error blocks', async () => {
+      const results = Array.from({ length: 150 }, (_, i) => ({
+        filename: `e2e/s${i}.spec.ts`,
+        passed: false,
+        duration: 1000,
+        error: 'boom',
+      }));
+      const body = await bodyOf({
+        ...report,
+        existingSuite: { results, passed: 0, failed: 150 },
+      });
+      expect(body.match(/- ❌ `e2e\/s\d+\.spec\.ts`/g)).toHaveLength(100);
+      expect(body).toContain('and 50 more failing spec(s)');
+      expect((body.match(/<summary>Error<\/summary>/g) ?? []).length).toBeLessThanOrEqual(21);
+    });
+
+    it('notes files the config does not collect', async () => {
+      const body = await bodyOf({
+        ...report,
+        existingSuite: { results: [], passed: 0, failed: 0, notCollected: ['e2e/u.test.ts'] },
+      });
+      expect(body).toContain(
+        '1 file(s) in the test directory have no tests your Playwright config runs'
+      );
+    });
+  });
+
+  describe('fitComment', () => {
+    it('leaves a normal body alone', () => {
+      expect(fitComment('short')).toBe('short');
+    });
+
+    it('cuts a body over the GitHub limit at a line break and says so', () => {
+      const body = Array.from({ length: 2000 }, (_, i) => `line ${i} ${'x'.repeat(40)}`).join('\n');
+      const fitted = fitComment(body);
+      expect(fitted.length).toBeLessThanOrEqual(65_000);
+      expect(fitted).toContain("cut to fit GitHub's comment size limit");
+      expect(fitted.startsWith('line 0 ')).toBe(true);
     });
   });
 });

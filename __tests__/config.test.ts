@@ -36,6 +36,7 @@ describe('getConfig', () => {
         'greenci-api-url': '',
         mode: '',
         'cypress-dir': '',
+        'existing-suite': 'off',
       };
       return defaults[name] ?? '';
     });
@@ -139,6 +140,7 @@ describe('getConfig', () => {
             'auto-commit': value,
             'page-snapshot': 'true',
             'fail-on-test-failure': 'true',
+            'existing-suite': 'off',
           }) as Record<string, string>
         )[name] ?? ''
     );
@@ -155,6 +157,7 @@ describe('getConfig', () => {
             'auto-commit': value,
             'page-snapshot': 'true',
             'fail-on-test-failure': 'true',
+            'existing-suite': 'off',
           }) as Record<string, string>
         )[name] ?? ''
     );
@@ -207,6 +210,31 @@ describe('getConfig', () => {
       });
       expect(getConfig().llmProvider).toBe(p);
     }
+  });
+
+  describe('existing-suite', () => {
+    const withSuite = (value: string) => {
+      const base = mockGetInput.getMockImplementation()!;
+      mockGetInput.mockImplementation((name: string, opts?: core.InputOptions) =>
+        name === 'existing-suite' ? value : base(name, opts)
+      );
+    };
+
+    it.each([
+      ['run', 'run'],
+      ['RUN ', 'run'],
+      ['off', 'off'],
+    ])('reads %p as %p', (value, expected) => {
+      withSuite(value);
+      expect(getConfig().existingSuite).toBe(expected);
+      expect(core.warning).not.toHaveBeenCalled();
+    });
+
+    it.each(['', 'yes', 'all'])('treats %p as off, with a warning', (value) => {
+      withSuite(value);
+      expect(getConfig().existingSuite).toBe('off');
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('existing-suite'));
+    });
   });
 });
 // test

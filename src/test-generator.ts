@@ -5,6 +5,7 @@ import { clipEnd } from './results-uploader';
 import {
   ActionConfig,
   ChangeContext,
+  ExistingSuiteReport,
   GeneratedTest,
   ILLMClient,
   TestDetail,
@@ -18,11 +19,12 @@ import {
   runTests,
   writeTests,
   appDownResults,
+  NO_TESTS_FOUND,
   type AuthSessionResult,
   type SessionRenewal,
 } from './test-runner';
 import { healFailedTests } from './self-healer';
-import { readExistingTests, formatExistingTestsForAPI } from './existing-tests';
+import { readExistingTests, formatExistingTestsForAPI, listCommittedSpecs } from './existing-tests';
 import { rejectTautologies } from './assertion-lint';
 
 const MAX_TITLES = 10;
@@ -78,11 +80,33 @@ function detailFor(test: GeneratedTest, absolute: string, replacedExisting: bool
   return { ...extractTestTitles(code), replacedExisting };
 }
 
+/**
+ * The sign-in a PR run did, kept so the existing-suite run reuses it instead
+ * of signing in a second time and forgetting that the app rotates sessions.
+ */
+export interface RunState {
+  auth?: AuthSessionResult;
+  session?: SessionRenewal;
+}
+
+/** Sign in once per run, when a spec about to run loads the saved session. */
+async function signInOnce(
+  specs: GeneratedTest[],
+  config: ActionConfig,
+  workDir: string,
+  state: RunState
+): Promise<void> {
+  if (state.auth || !specs.some((t) => t.code.includes('storageState'))) return;
+  state.auth = await ensureAuthSession(workDir, config);
+  if (state.auth.status === 'ok') state.session = { rotates: false, stopped: false };
+}
+
 export async function generateAndRunTests(
   context: ChangeContext,
   config: ActionConfig,
   llmClient: ILLMClient,
-  workDir: string
+  workDir: string,
+  state: RunState = {}
 ): Promise<RunReport> {
   const startTime = Date.now();
 
@@ -211,12 +235,8 @@ export async function generateAndRunTests(
   ensurePlaywrightConfig(workDir, config.baseUrl, config.testDir);
   // Specs run one file at a time: give authenticated ones a session up front
   // (same reason as bootstrap — see ensureAuthSession).
-  let session: SessionRenewal | undefined;
-  let auth: AuthSessionResult | undefined;
-  if (writtenTests.some((t) => t.code.includes('storageState'))) {
-    auth = await ensureAuthSession(workDir, config);
-    if (auth.status === 'ok') session = { rotates: false, stopped: false };
-  }
+  await signInOnce(writtenTests, config, workDir, state);
+  const { auth, session } = state;
   core.info('🏃 Running tests...');
   const initialResults =
     auth?.status === 'unreachable'
@@ -276,5 +296,79 @@ export async function generateAndRunTests(
     suspectedBugs,
     rejectedTests,
     testDetails: describe(),
+  };
+}
+
+/**
+ * existing-suite: run. Run the specs already committed in test-dir that this
+ * run did not write (`alreadyRun`: filenames as reported in RunReport.tests),
+ * so a change that breaks a committed spec shows up on the PR. Report only:
+ * nothing here is healed, rewritten or committed.
+ */
+export async function runExistingSuite(
+  config: ActionConfig,
+  workDir: string,
+  alreadyRun: string[],
+  state: RunState = {}
+): Promise<ExistingSuiteReport> {
+  const skip = new Set<string>();
+  for (const name of alreadyRun) {
+    try {
+      skip.add(resolveTestPath(workDir, config.testDir, name).absolute);
+    } catch {
+      // not a path under test-dir: nothing to skip
+    }
+  }
+  const specs: GeneratedTest[] = listCommittedSpecs(workDir, config.testDir)
+    // Named with the test dir in front: resolveTestPath strips one leading
+    // copy of it, so a folder inside the test dir that has the same name
+    // (e2e/e2e/login.spec.ts) still resolves to itself.
+    .map((s) => ({
+      filename: `${config.testDir}/${s.filename}`,
+      code: s.code,
+      description: '',
+      confidence: 1,
+    }))
+    .filter((s) => {
+      try {
+        return !skip.has(resolveTestPath(workDir, config.testDir, s.filename).absolute);
+      } catch {
+        return false;
+      }
+    });
+
+  if (specs.length === 0) {
+    core.info(`🧪 existing-suite: run — no other committed specs in ${config.testDir}`);
+    return { results: [], passed: 0, failed: 0 };
+  }
+
+  core.info(
+    `🧪 Running ${specs.length} committed spec(s) from ${config.testDir} (existing-suite: run)`
+  );
+  await ensurePlaywright(workDir);
+  ensurePlaywrightConfig(workDir, config.baseUrl, config.testDir);
+  await signInOnce(specs, config, workDir, state);
+  const { auth, session } = state;
+  const ran =
+    auth?.status === 'unreachable'
+      ? appDownResults(specs, auth)
+      : await runTests(specs, config, workDir, session);
+  // A file the repo's Playwright config does not collect (testIgnore,
+  // testMatch, another runner's *.test.ts) is not a failing spec.
+  const notCollected = ran
+    .filter((r) => !r.passed && NO_TESTS_FOUND.test(`${r.error ?? ''}\n${r.stdout ?? ''}`))
+    .map((r) => r.filename);
+  if (notCollected.length > 0) {
+    core.info(
+      `🧪 Playwright collected no tests from ${notCollected.length} file(s) in ${config.testDir}; not counted: ${notCollected.join(', ')}`
+    );
+  }
+  const results = ran.filter((r) => !notCollected.includes(r.filename));
+  const passed = results.filter((r) => r.passed).length;
+  return {
+    results,
+    passed,
+    failed: results.length - passed,
+    ...(notCollected.length > 0 ? { notCollected } : {}),
   };
 }
