@@ -226,6 +226,8 @@ export interface MigrationResult {
   status: 'converted' | 'needs-review' | 'failed';
   notes: string[];
   confidence: number;
+  /** One run of the converted spec against the app; absent when it was not run. */
+  run?: { passed: boolean; error?: string };
 }
 
 export interface MigrationReport {

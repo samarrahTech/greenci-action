@@ -11,6 +11,7 @@ jest.mock('../src/test-generator');
 jest.mock('../src/git-ops');
 jest.mock('../src/pr-reporter');
 jest.mock('../src/migrator');
+jest.mock('../src/migration-verifier');
 jest.mock('../src/trace-uploader');
 // Real fetch otherwise: every generate-path test POSTed to the production
 // /v1/results with a fake key (GC-270).
@@ -24,6 +25,7 @@ import { generateAndRunTests, runExistingSuite } from '../src/test-generator';
 import { commitTests } from '../src/git-ops';
 import { postReport } from '../src/pr-reporter';
 import { runMigration, buildMigrationReportBody } from '../src/migrator';
+import { runConvertedSpecs } from '../src/migration-verifier';
 import { uploadTraces } from '../src/trace-uploader';
 
 const mockConfig = {
@@ -136,6 +138,11 @@ describe('index (run)', () => {
 
     await executeRun();
     expect(runMigration).toHaveBeenCalled();
+    expect(runConvertedSpecs).toHaveBeenCalledWith(
+      expect.objectContaining({ converted: 2 }),
+      expect.anything(),
+      expect.any(String)
+    );
   });
 
   it('should handle errors gracefully', async () => {

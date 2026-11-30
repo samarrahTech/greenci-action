@@ -111,4 +111,37 @@ describe('buildMigrationReportBody', () => {
     expect(body).toContain('Total Files | 0');
     expect(body).not.toContain('File Details');
   });
+
+  it("shows each file's run result and lists the ones that failed", () => {
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [
+        { ...baseReport.files[0], run: { passed: true } },
+        { ...baseReport.files[1], run: { passed: false, error: 'Timeout\nwaiting for locator' } },
+        baseReport.files[2],
+      ],
+    });
+    expect(body).toContain('| Ran |');
+    expect(body).toContain('| ✅ passed |');
+    expect(body).toContain('| ❌ failed |');
+    expect(body).toContain('### ❌ Converted Specs That Failed When Run');
+    expect(body).toContain('- `e2e/nav.spec.ts`');
+    expect(body).toContain('waiting for locator');
+  });
+
+  it('marks files that were not run', () => {
+    const body = buildMigrationReportBody(baseReport);
+    expect(body).toContain('| — |');
+    expect(body).not.toContain('Failed When Run');
+  });
+
+  it('keeps a multi-line error with backticks inside its block', () => {
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [
+        { ...baseReport.files[0], run: { passed: false, error: 'line one\n```\nline three' } },
+      ],
+    });
+    expect(body).toContain('  ````\n  line one\n  ```\n  line three\n  ````\n');
+  });
 });
