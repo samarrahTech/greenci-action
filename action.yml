@@ -14,7 +14,7 @@ inputs:
     required: false
     default: 'generate'
   journeys:
-    description: 'Bootstrap mode: critical user journeys in plain English, one per line. Mention URL paths (e.g. /login) to have their rendered HTML captured for selector grounding.'
+    description: 'Bootstrap mode: critical user journeys in plain English, one per line. Mention URL paths (e.g. /login) to have their server HTML (fetched without running JavaScript) captured for selector grounding.'
     required: false
     default: ''
   cypress-dir:
