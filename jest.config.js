@@ -8,6 +8,7 @@ module.exports = {
   modulePathIgnorePatterns: ['<rootDir>/.claude/'],
   collectCoverageFrom: ['src/**/*.ts', '!src/index.ts'],
   setupFiles: ['<rootDir>/jest.setup.js'],
+  setupFilesAfterEnv: ['<rootDir>/jest.after-env.js'],
   globalSetup: '<rootDir>/jest.global-setup.js',
   // @actions/github 8 pulls in Octokit 7, which ships ESM only. The suite is
   // CommonJS, so those packages (and their tiny ESM-only helpers) are compiled
