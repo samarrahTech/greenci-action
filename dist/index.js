@@ -33660,11 +33660,15 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.RENDER_SCRIPT = void 0;
 exports.parseJourneys = parseJourneys;
 exports.collectPaths = collectPaths;
 exports.sanitizeHtml = sanitizeHtml;
+exports.renderPages = renderPages;
 exports.fetchPages = fetchPages;
 const core = __importStar(__nccwpck_require__(7484));
+const exec = __importStar(__nccwpck_require__(5236));
+const test_env_1 = __nccwpck_require__(925);
 const MAX_PAGES = 6;
 const MAX_HTML_PER_PAGE = 50000;
 /** Parse the multiline `journeys` input into individual journey descriptions. */
@@ -33702,14 +33706,136 @@ function sanitizeHtml(html) {
         .trim();
     return stripped.slice(0, MAX_HTML_PER_PAGE);
 }
+const RENDER_MARKER = '__GREENCI_RENDER__';
+const RENDER_LAUNCH_MS = 30000;
+/** goto (20 s) + network idle (5 s) + content and close. */
+const RENDER_PAGE_BUDGET_MS = 30000;
 /**
- * Fetch the rendered HTML of the app's key pages so generated selectors are
- * grounded in the real DOM. Non-fatal per page: a 404 path just gets skipped.
+ * Runs in `node -e` from the repo, so it uses the repo's own
+ * @playwright/test (bootstrap installs it first, see ensurePlaywright). It
+ * loads each page in Chromium, lets client-side code run (load, then network
+ * idle for a few seconds at most: apps with websockets or polling never go
+ * idle), and prints the resulting DOM. URLs come in through the environment.
  */
-async function fetchPages(baseUrl, journeys) {
+exports.RENDER_SCRIPT = `
+const urls = JSON.parse(process.env.GREENCI_RENDER_URLS || '[]');
+// A wedged browser must not hang the job: give up and let fetch() take over.
+setTimeout(() => { console.error('Error: page rendering timed out'); process.exit(1); },
+  ${RENDER_LAUNCH_MS} + urls.length * ${RENDER_PAGE_BUDGET_MS}).unref();
+(async () => {
+  const { chromium } = require('@playwright/test');
+  const browser = await chromium.launch({ timeout: ${RENDER_LAUNCH_MS} });
+  const out = {};
+  try {
+    for (const url of urls) {
+      // A fresh context per page, as each test gets: no cookies, storage or
+      // service worker carried over from the page before.
+      const context = await browser.newContext();
+      try {
+        const page = await context.newPage();
+        const res = await page.goto(url, { waitUntil: 'load', timeout: 20000 });
+        if (res && !res.ok()) { out[url] = { status: res.status() }; continue; }
+        await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+        // A redirect (often a signed-out page sending you to /login) is not
+        // this page: its DOM is filed under the path it landed on.
+        const landed = new URL(page.url());
+        const html = await page.content();
+        out[url] =
+          landed.pathname !== new URL(url).pathname
+            ? { redirectedTo: landed.pathname, html }
+            : { html };
+      } catch (e) {
+        out[url] = { error: String((e && e.message) || e).split('\\n')[0].slice(0, 300) };
+      } finally {
+        await context.close().catch(() => {});
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+  process.stdout.write('\\n${RENDER_MARKER}' + JSON.stringify(out) + '\\n');
+})().catch((e) => { console.error(String(e).split('\\n')[0]); process.exit(1); });
+`;
+/**
+ * Load the pages in headless Chromium so client-rendered apps (Vite, Lovable,
+ * Bolt) give the model their real DOM, not the empty shell their server
+ * returns. Null when the browser could not run at all; the caller then falls
+ * back to fetch().
+ */
+async function renderPages(urls, workDir) {
+    let stdout = '';
+    let stderr = '';
+    try {
+        const code = await exec.exec('node', ['-e', exports.RENDER_SCRIPT], {
+            cwd: workDir,
+            silent: true,
+            ignoreReturnCode: true,
+            // The app's own JavaScript runs in this browser: never hand it the
+            // action's credentials (see test-env.ts).
+            env: (0, test_env_1.buildTestEnv)(process.env, { GREENCI_RENDER_URLS: JSON.stringify(urls) }),
+            listeners: {
+                stdout: (d) => (stdout += d.toString()),
+                stderr: (d) => (stderr += d.toString()),
+            },
+        });
+        const at = stdout.lastIndexOf(RENDER_MARKER);
+        if (code !== 0 || at === -1) {
+            const reason = stderr.split('\n').find((l) => l.trim()) ?? `exit code ${code}`;
+            core.warning(`Could not render pages in a browser (${reason.trim().slice(0, 200)}); falling back to the HTML the server returns`);
+            return null;
+        }
+        const line = stdout.slice(at + RENDER_MARKER.length).split('\n')[0];
+        return new Map(Object.entries(JSON.parse(line)));
+    }
+    catch (err) {
+        core.warning(`Could not render pages in a browser (${err instanceof Error ? err.message : err}); falling back to the HTML the server returns`);
+        return null;
+    }
+}
+/**
+ * Capture the app's key pages so generated selectors are grounded in the
+ * real DOM. With `workDir` (bootstrap, after Playwright is installed) each
+ * page is rendered in headless Chromium first; a page the browser could not
+ * load, or a browser that would not start, falls back to a plain fetch of
+ * the server's HTML. Non-fatal per page: a 404 path just gets skipped.
+ */
+async function fetchPages(baseUrl, journeys, workDir) {
     const pages = [];
-    for (const path of collectPaths(journeys)) {
-        const url = new URL(path, baseUrl).toString();
+    // One entry per path: a redirect target can also be a path a journey names.
+    const addPage = (url, html) => {
+        if (!pages.some((p) => p.url === url))
+            pages.push({ url, html });
+    };
+    const paths = collectPaths(journeys);
+    const urlOf = (p) => new URL(p, baseUrl).toString();
+    const rendered = workDir ? await renderPages(paths.map(urlOf), workDir) : null;
+    for (const path of paths) {
+        const url = urlOf(path);
+        const r = rendered?.get(url);
+        if (r && 'status' in r) {
+            core.warning(`Skipping ${url}: HTTP ${r.status}`);
+            continue;
+        }
+        if (r && 'html' in r && r.redirectedTo !== undefined) {
+            // Never file another page's markup under the path the journey named.
+            const html = sanitizeHtml(r.html);
+            if (html)
+                addPage(r.redirectedTo, html);
+            core.warning(`${url} sent the browser to ${r.redirectedTo} (a page behind a login?); captured it as ${r.redirectedTo}, not as ${path}`);
+            continue;
+        }
+        if (r && 'html' in r) {
+            const html = sanitizeHtml(r.html);
+            if (html) {
+                addPage(path, html);
+                core.info(`📄 Rendered ${url} (${html.length} chars)`);
+                continue;
+            }
+            core.info(`📄 ${url} rendered nothing; trying the server's HTML`);
+        }
+        if (r && 'error' in r) {
+            core.warning(`Could not render ${url} (${r.error}); fetching the server's HTML instead`);
+        }
         try {
             const res = await fetch(url, { headers: { Accept: 'text/html' }, redirect: 'follow' });
             if (!res.ok) {
@@ -33717,9 +33843,13 @@ async function fetchPages(baseUrl, journeys) {
                 continue;
             }
             const html = sanitizeHtml(await res.text());
+            // A server redirect is filed under where it landed, as in the browser.
+            const landed = res.redirected && res.url ? new URL(res.url).pathname : path;
             if (html) {
-                pages.push({ url: path, html });
-                core.info(`📄 Captured ${url} (${html.length} chars)`);
+                addPage(landed, html);
+                core.info(landed === path
+                    ? `📄 Captured ${url} (${html.length} chars)`
+                    : `📄 ${url} redirected to ${landed}; captured it as ${landed} (${html.length} chars)`);
             }
         }
         catch (err) {
@@ -33795,8 +33925,21 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
     }
     const journeys = (0, bootstrap_context_1.parseJourneys)(config.journeys);
     core.info(`🧭 Bootstrapping suite for ${journeys.length} journey(s)`);
-    core.info('📄 Capturing rendered pages for selector grounding...');
-    const pages = await (0, bootstrap_context_1.fetchPages)(config.baseUrl, journeys);
+    // Zero-test repos won't have Playwright yet. Installed before the capture
+    // so the pages can be rendered in a browser (see fetchPages). An install
+    // that fails here is retried below, where it has always been fatal; the
+    // capture then falls back to fetch().
+    let installedPlaywright = false;
+    let playwrightReady = true;
+    try {
+        installedPlaywright = await (0, test_runner_1.ensurePlaywright)(workDir);
+    }
+    catch (err) {
+        playwrightReady = false;
+        core.warning(`Could not install Playwright before capturing pages (${err instanceof Error ? err.message : err}); capturing the server's HTML instead`);
+    }
+    core.info('📄 Capturing pages for selector grounding...');
+    const pages = await (0, bootstrap_context_1.fetchPages)(config.baseUrl, journeys, playwrightReady ? workDir : undefined);
     if (pages.length === 0) {
         core.warning(`Could not fetch any pages from ${config.baseUrl} — is your app running in CI? ` +
             'Generation will proceed but selectors will be less grounded.');
@@ -33852,8 +33995,9 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
             ? `🔐 Authenticated journeys detected — wrote ${config.testDir}/${auth_scaffold_1.AUTH_SETUP_FILENAME} (login page: ${loginPath})`
             : `🔐 Authenticated journeys detected — keeping your existing ${config.testDir}/${auth_scaffold_1.AUTH_SETUP_FILENAME} (not overwritten)`);
     }
-    // Zero-test repos won't have Playwright or a config yet — set them up
-    const installedPlaywright = await (0, test_runner_1.ensurePlaywright)(workDir);
+    if (!playwrightReady)
+        installedPlaywright = await (0, test_runner_1.ensurePlaywright)(workDir);
+    // Zero-test repos won't have a config yet — set one up.
     // This config may be committed (auth) or shown in the PR: give it the
     // local-run webServer block when the repo tells us how to start the app.
     const configSource = (0, test_runner_1.ensurePlaywrightConfig)(workDir, config.baseUrl, config.testDir, withAuth, (0, test_runner_1.detectDevServer)(workDir));
