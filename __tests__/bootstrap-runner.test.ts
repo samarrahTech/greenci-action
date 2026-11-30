@@ -53,6 +53,31 @@ const base = {
   withAuth: true,
 };
 
+describe('buildBootstrapPRBody — what the PR claims', () => {
+  const pass = { filename: 'notes.spec.ts', passed: true, duration: 1 };
+  const fail = { filename: 'billing.spec.ts', passed: false, duration: 1, error: 'x' };
+  const setup = { ...base, withAuth: false, authBlocked: [] };
+
+  it('lists the journeys as asked for, not as covered', () => {
+    const body = buildBootstrapPRBody(['Add a note', 'Pay'], [pass], [], [], [], setup);
+    expect(body).toContain('### Journeys you listed\n- Add a note\n- Pay');
+    expect(body).not.toContain('Journeys covered');
+    expect(body).not.toContain('Only the passing specs are in this PR');
+  });
+
+  it('says a journey whose spec failed is not covered', () => {
+    const body = buildBootstrapPRBody(['Add a note', 'Pay'], [pass], [fail], [], [], setup);
+    expect(body).toContain('A journey whose spec failed is not covered yet');
+    expect(body).toContain('- `billing.spec.ts`');
+  });
+
+  it('does not promise that later PRs maintain the suite', () => {
+    const body = buildBootstrapPRBody(['Add a note'], [pass], [], [], [], setup);
+    expect(body).not.toMatch(/keep this suite up to date/);
+    expect(body).toContain('the rest of this suite is not re-run');
+  });
+});
+
 describe('buildBootstrapPRBody — auth sections', () => {
   it('tells the customer to add the secrets only when they are missing', () => {
     const body = buildBootstrapPRBody(['Open /expenses'], [], [], [], [], {

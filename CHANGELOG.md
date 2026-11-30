@@ -5,6 +5,7 @@ Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x rele
 ## Unreleased
 
 ### Fixed
+- The bootstrap pull request no longer says later pull requests keep the suite up to date: they write and run tests for each change, not the whole suite. Its journey list is now headed "Journeys you listed", and when a spec failed it says that journey is not covered yet.
 - With the hosted provider, the self-healer now sees the pull request's code change when it decides whether a failing test is a test problem or a likely app bug. Before, it got only the changed file names (BYO-LLM heals already had the diff). Long diffs are cut to 30,000 characters. The diff is the same one already sent to generate tests.
 
 ## v1.6.0
