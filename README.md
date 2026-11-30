@@ -215,6 +215,15 @@ With a BYO-LLM provider, the action calls your LLM provider directly from the ru
     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+### Your own tests
+
+You can write and keep your own Playwright specs in `test-dir`, next to the ones GreenCI writes. GreenCI treats them like this:
+
+- **Context for the model.** On bootstrap and PR runs, the specs already in `test-dir` are sent with the request so the model does not write tests that duplicate yours. Up to 250,000 characters are sent; on PR runs specs that open a changed route go first, and the log names any spec left out.
+- **Bootstrap never overwrites them.** If a journey produces a file with the same name as one of yours, the generated spec is committed alongside it under a new name, and the bootstrap PR lists the pair so you can keep the one you prefer.
+- **PR runs may rewrite one.** When a change affects an existing spec, the model can update it in place, keeping its filename. The PR comment marks rewritten files, and the rewrite is a commit on your PR branch like any other, so you review it before it merges. With `auto-commit: false` nothing is committed.
+- **They run on PRs only if you ask.** By default GreenCI runs only the specs it wrote in that run. Set `existing-suite: run` to also run your committed specs; they are listed under "Your Existing Suite" in the PR comment and their failures fail the check, but GreenCI never heals or changes them.
+
 ### Without Auto-Commit
 
 ```yaml
