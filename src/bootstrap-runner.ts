@@ -35,6 +35,7 @@ import {
   type ProtectExisting,
 } from './test-runner';
 import { healFailedTests } from './self-healer';
+import { emptyChangeContext } from './context-builder';
 import { createBootstrapPR, unchangedOnDefaultBranch } from './git-ops';
 import { resolveTestPath } from './safe-paths';
 import { rejectTautologies, renderRejectedSection, type RejectedTest } from './assertion-lint';
@@ -206,7 +207,7 @@ export async function runBootstrap(
       core.info(`🔧 Healing ${failedTests.length} failing bootstrap test(s)...`);
     const healing = await healFailedTests(
       failedTests,
-      emptyChangeContext(),
+      emptyChangeContext('bootstrap'),
       config,
       llmClient,
       workDir,
@@ -312,10 +313,6 @@ export async function runBootstrap(
     prUrl,
     rejected,
   };
-}
-
-function emptyChangeContext() {
-  return { routes: [], components: [], apiEndpoints: [], modifiedFiles: [], summary: 'bootstrap' };
 }
 
 export function buildBootstrapPRBody(

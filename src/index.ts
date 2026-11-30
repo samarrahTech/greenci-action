@@ -55,8 +55,9 @@ async function run(): Promise<void> {
       const llmClient = createLLMClient(config);
       const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
       const report = await runMigration(config, llmClient, workDir);
-      // Report only: the commit below is the same whatever the run says.
-      await runConvertedSpecs(report, config, workDir);
+      // Runs each converted spec and heals the failing ones; a heal that
+      // passes replaces the file. The commit below still takes every converted file.
+      await runConvertedSpecs(report, config, workDir, llmClient);
 
       // Commit and report — only if running in a PR context
       let prContext: ReturnType<typeof getPRContext> | null = null;

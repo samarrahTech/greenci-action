@@ -314,6 +314,41 @@ describe('healFailedTests', () => {
 
     expect(healed).toHaveLength(2);
   });
+
+  it('counts the heal requests per failure, in input order, next to its result', async () => {
+    const test2 = { ...failedTest, filename: 'e2e/second.spec.ts' };
+    const result2 = { ...failedResult, filename: 'e2e/second.spec.ts' };
+    const authed = { ...failedTest, filename: 'e2e/authed.spec.ts' };
+    const authedResult = {
+      ...failedResult,
+      filename: 'e2e/authed.spec.ts',
+      error: "ENOENT: no such file or directory, open 'playwright/.auth/user.json'",
+    };
+    (mockLLMClient.healTest as jest.Mock).mockResolvedValue({ ...failedTest, code: 'fix' });
+    (testRunner.runTests as jest.Mock)
+      .mockResolvedValueOnce([{ ...failedResult, error: 'again' }])
+      .mockResolvedValueOnce([{ ...failedResult, passed: true }])
+      .mockResolvedValueOnce([{ ...result2, passed: true }]);
+
+    const { results, attempts } = await healFailedTests(
+      [
+        { test: failedTest, result: failedResult },
+        { test: authed, result: authedResult },
+        { test: test2, result: result2 },
+      ],
+      mockContext,
+      mockConfig,
+      mockLLMClient,
+      '/work'
+    );
+
+    expect(attempts).toEqual([2, 0, 1]);
+    expect(results.map((r) => r.filename)).toEqual([
+      'e2e/failing.spec.ts',
+      'e2e/authed.spec.ts',
+      'e2e/second.spec.ts',
+    ]);
+  });
 });
 
 // GC-044: the classifier must consult the credentials so the PR gives the

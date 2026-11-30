@@ -1,4 +1,4 @@
-import { MigrationReport } from './types';
+import { MigrationReport, MigrationRun } from './types';
 
 const COMMENT_MARKER = '<!-- greenci-migration-report -->';
 
@@ -29,22 +29,54 @@ export function buildMigrationReportBody(report: MigrationReport): string {
         file.status === 'converted' ? '✅' : file.status === 'needs-review' ? '⚠️' : '❌';
       const confidence = `${Math.round(file.confidence * 100)}%`;
       const notes = file.notes.length > 0 ? file.notes[0] : '-';
-      const ran = !file.run ? '—' : file.run.passed ? '✅ passed' : '❌ failed';
+      const ran = runLabel(file.run);
       body += `| \`${file.source}\` | \`${file.target}\` | ${statusIcon} ${file.status} | ${confidence} | ${ran} | ${notes} |\n`;
     }
     body += '\n';
   }
 
-  // Converted specs that did not pass their one run
-  const runFailed = report.files.filter((f) => f.run && !f.run.passed);
-  if (runFailed.length > 0) {
-    body += `### ❌ Converted Specs That Failed When Run\n\n`;
-    body += `Each converted spec was run once against the app. These failed and are committed as converted; fix them before relying on them:\n\n`;
-    for (const file of runFailed) {
+  const withOutcome = (o: MigrationRun['outcome']) =>
+    report.files.filter((f) => f.run?.outcome === o);
+
+  const healed = withOutcome('healed');
+  if (healed.length > 0) {
+    body += `### 🔧 Converted Specs GreenCI Healed\n\n`;
+    body += `These failed their first run and the self-healer fixed them. The committed file is the healed version; review it against the Cypress original:\n\n`;
+    for (const file of healed) body += `- \`${file.target}\` (${attemptsText(file.run)})\n`;
+    body += '\n';
+  }
+
+  const bugs = withOutcome('app-bug');
+  if (bugs.length > 0) {
+    body += `### 🚨 Possible App Bugs\n\n`;
+    body += `These fail in a way the self-healer judged a likely bug in the app, not in the test, so it did not change them. They are committed as converted:\n\n`;
+    for (const file of bugs) {
       body += `- \`${file.target}\`\n`;
-      if (file.run?.error) {
-        body += errorBlock(file.run.error);
-      }
+      if (file.run?.reasoning) body += detailsBlock('Why', file.run.reasoning);
+      if (file.run?.error) body += detailsBlock('Error', file.run.error);
+    }
+    body += '\n';
+  }
+
+  const failing = withOutcome('failing');
+  if (failing.length > 0) {
+    body += `### ❌ Converted Specs That Still Fail\n\n`;
+    body += `These failed when run and were not healed. They are committed as converted; fix them before relying on them:\n\n`;
+    for (const file of failing) {
+      const tried = file.run?.attempts ? ` (${attemptsText(file.run)})` : '';
+      body += `- \`${file.target}\`${tried}\n`;
+      if (file.run?.error) body += detailsBlock('Error', file.run.error);
+    }
+    body += '\n';
+  }
+
+  const notRun = withOutcome('not-run');
+  if (notRun.length > 0) {
+    body += `### ⏸️ Converted Specs Not Run\n\n`;
+    body += `Nothing answered at the app, so these were not checked or healed. They are committed as converted:\n\n`;
+    for (const file of notRun) {
+      body += `- \`${file.target}\`\n`;
+      if (file.run?.error) body += detailsBlock('Error', file.run.error);
     }
     body += '\n';
   }
@@ -87,16 +119,38 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   return body;
 }
 
+function runLabel(run: MigrationRun | undefined): string {
+  switch (run?.outcome) {
+    case 'passed':
+      return '✅ passed first time';
+    case 'healed':
+      return `🔧 healed (${attemptsText(run)})`;
+    case 'failing':
+      return run.attempts ? `❌ still failing (${attemptsText(run)})` : '❌ still failing';
+    case 'app-bug':
+      return '🚨 suspected app bug';
+    case 'not-run':
+      return '⏸️ not run';
+    default:
+      return '—';
+  }
+}
+
+function attemptsText(run: MigrationRun | undefined): string {
+  const n = run?.attempts ?? 0;
+  return `${n} attempt${n === 1 ? '' : 's'}`;
+}
+
 /**
- * First lines of an error, folded and kept inside the list item: every line
- * indented, and a fence longer than any backtick run in the text so the
- * error cannot close the block early.
+ * First lines of a text (an error, the healer's reasoning), folded and kept
+ * inside the list item: every line indented, and a fence longer than any
+ * backtick run in the text so it cannot close the block early.
  */
-function errorBlock(error: string): string {
-  const lines = error.split('\n').slice(0, 5);
+function detailsBlock(summary: string, text: string): string {
+  const lines = text.split('\n').slice(0, 5);
   let longest = 0;
   for (const run of lines.join('\n').match(/`+/g) ?? []) longest = Math.max(longest, run.length);
   const fence = '`'.repeat(Math.max(3, longest + 1));
   const indented = lines.map((l) => `  ${l}`).join('\n');
-  return `  <details><summary>Error</summary>\n\n  ${fence}\n${indented}\n  ${fence}\n  </details>\n\n`;
+  return `  <details><summary>${summary}</summary>\n\n  ${fence}\n${indented}\n  ${fence}\n  </details>\n\n`;
 }
