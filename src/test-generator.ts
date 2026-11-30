@@ -24,7 +24,13 @@ import {
   type SessionRenewal,
 } from './test-runner';
 import { healFailedTests } from './self-healer';
-import { readExistingTests, formatExistingTestsForAPI, listCommittedSpecs } from './existing-tests';
+import {
+  readExistingTests,
+  formatExistingTestsForAPI,
+  listCommittedSpecs,
+  fitExistingTests,
+  opensRoute,
+} from './existing-tests';
 import { rejectTautologies } from './assertion-lint';
 
 const MAX_TITLES = 10;
@@ -111,10 +117,16 @@ export async function generateAndRunTests(
   const startTime = Date.now();
 
   // 0. Read existing tests from testDir
-  const existingTests = readExistingTests(workDir, config.testDir);
-  if (existingTests.length > 0) {
-    core.info(`📚 Found ${existingTests.length} existing test file(s) in ${config.testDir}`);
-    context = { ...context, existingTests: formatExistingTestsForAPI(existingTests) };
+  const found = readExistingTests(workDir, config.testDir);
+  if (found.length > 0) {
+    core.info(`📚 Found ${found.length} existing test file(s) in ${config.testDir}`);
+    const { kept, left } = fitExistingTests(found, opensRoute(context.routes.map((r) => r.path)));
+    if (left.length > 0) {
+      core.info(
+        `📚 ${left.length} existing spec(s) left out of the prompt to keep the request under the API's size limit: ${left.join(', ')}`
+      );
+    }
+    context = { ...context, existingTests: formatExistingTestsForAPI(kept) };
   }
 
   // 1. Generate tests

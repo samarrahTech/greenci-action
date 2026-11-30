@@ -14,7 +14,12 @@ import {
   AUTH_SETUP_FILENAME,
   type AuthFailureKind,
 } from './auth-scaffold';
-import { readExistingTests, formatExistingTestsForAPI, type RenamedTest } from './existing-tests';
+import {
+  readExistingTests,
+  formatExistingTestsForAPI,
+  fitExistingTests,
+  type RenamedTest,
+} from './existing-tests';
 import {
   ensurePlaywright,
   ensurePlaywrightConfig,
@@ -87,8 +92,15 @@ export async function runBootstrap(
     );
   }
 
-  const existing = readExistingTests(workDir, config.testDir);
-  const existingTests = existing.length > 0 ? formatExistingTestsForAPI(existing) : undefined;
+  // Prompt context only: collisions with committed files are checked on disk
+  // when writing (ProtectExisting), so a spec left out here is still protected.
+  const { kept: inPrompt, left } = fitExistingTests(readExistingTests(workDir, config.testDir));
+  if (left.length > 0) {
+    core.info(
+      `📚 ${left.length} existing spec(s) left out of the prompt to keep the request under the API's size limit: ${left.join(', ')}`
+    );
+  }
+  const existingTests = inPrompt.length > 0 ? formatExistingTestsForAPI(inPrompt) : undefined;
 
   const proposed = (await llmClient.bootstrapTests(journeys, pages, config, existingTests)).filter(
     (t) => {

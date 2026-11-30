@@ -33944,8 +33944,13 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
         core.warning(`Could not fetch any pages from ${config.baseUrl} — is your app running in CI? ` +
             'Generation will proceed but selectors will be less grounded.');
     }
-    const existing = (0, existing_tests_1.readExistingTests)(workDir, config.testDir);
-    const existingTests = existing.length > 0 ? (0, existing_tests_1.formatExistingTestsForAPI)(existing) : undefined;
+    // Prompt context only: collisions with committed files are checked on disk
+    // when writing (ProtectExisting), so a spec left out here is still protected.
+    const { kept: inPrompt, left } = (0, existing_tests_1.fitExistingTests)((0, existing_tests_1.readExistingTests)(workDir, config.testDir));
+    if (left.length > 0) {
+        core.info(`📚 ${left.length} existing spec(s) left out of the prompt to keep the request under the API's size limit: ${left.join(', ')}`);
+    }
+    const existingTests = inPrompt.length > 0 ? (0, existing_tests_1.formatExistingTestsForAPI)(inPrompt) : undefined;
     const proposed = (await llmClient.bootstrapTests(journeys, pages, config, existingTests)).filter((t) => {
         // The login setup is ours (or the customer's), never model output: a
         // generated file under that name would otherwise be run as the sign-in
@@ -35296,8 +35301,11 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.MAX_EXISTING_CONTEXT = void 0;
 exports.readExistingTests = readExistingTests;
 exports.listCommittedSpecs = listCommittedSpecs;
+exports.fitExistingTests = fitExistingTests;
+exports.opensRoute = opensRoute;
 exports.formatExistingTestsForAPI = formatExistingTestsForAPI;
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
@@ -35363,6 +35371,48 @@ function scanDirectory(dir, rootDir, results, maxSize) {
             // Skip unreadable files
         }
     }
+}
+/**
+ * Most characters of existing specs sent as prompt context. The GreenCI API
+ * refuses a request body over 1 MB (413), and the rest of a request can take
+ * a large share of it (a diff up to 100 KB, bootstrap pages up to 6 x 60 KB,
+ * JSON escaping on top). Without a cap a growing suite eventually failed every
+ * generate call, and with it the customer's check.
+ */
+exports.MAX_EXISTING_CONTEXT = 250000;
+/** One spec's share of the budget, as formatExistingTestsForAPI renders it. */
+function contextSize(t) {
+    return t.filename.length + t.code.length + 20;
+}
+/**
+ * Keep the existing specs that fit the budget, the preferred ones first (on a
+ * PR run: those that open a route the diff touches). Returns the names left
+ * out so the caller can log them.
+ */
+function fitExistingTests(tests, prefer = () => false, budget = exports.MAX_EXISTING_CONTEXT) {
+    const ordered = [...tests.filter(prefer), ...tests.filter((t) => !prefer(t))];
+    const kept = [];
+    const left = [];
+    let used = 0;
+    for (const t of ordered) {
+        const size = contextSize(t);
+        if (used + size > budget) {
+            left.push(t.filename);
+            continue;
+        }
+        kept.push(t);
+        used += size;
+    }
+    return { kept, left };
+}
+/**
+ * Does the spec navigate to one of these routes? Route params (`/notes/:id`)
+ * match on the part before the first one; the root route alone matches
+ * nothing, since every spec mentions '/'.
+ */
+function opensRoute(routes) {
+    const stems = routes.map((r) => r.split('/:')[0]).filter((r) => r.length > 1);
+    return (t) => stems.some((s) => ["'", '"', '`'].some((q) => t.code.includes(q + s)));
 }
 /**
  * Formats existing tests for the API's existingTests field.
@@ -38403,10 +38453,14 @@ async function signInOnce(specs, config, workDir, state) {
 async function generateAndRunTests(context, config, llmClient, workDir, state = {}) {
     const startTime = Date.now();
     // 0. Read existing tests from testDir
-    const existingTests = (0, existing_tests_1.readExistingTests)(workDir, config.testDir);
-    if (existingTests.length > 0) {
-        core.info(`📚 Found ${existingTests.length} existing test file(s) in ${config.testDir}`);
-        context = { ...context, existingTests: (0, existing_tests_1.formatExistingTestsForAPI)(existingTests) };
+    const found = (0, existing_tests_1.readExistingTests)(workDir, config.testDir);
+    if (found.length > 0) {
+        core.info(`📚 Found ${found.length} existing test file(s) in ${config.testDir}`);
+        const { kept, left } = (0, existing_tests_1.fitExistingTests)(found, (0, existing_tests_1.opensRoute)(context.routes.map((r) => r.path)));
+        if (left.length > 0) {
+            core.info(`📚 ${left.length} existing spec(s) left out of the prompt to keep the request under the API's size limit: ${left.join(', ')}`);
+        }
+        context = { ...context, existingTests: (0, existing_tests_1.formatExistingTestsForAPI)(kept) };
     }
     // 1. Generate tests
     core.info('🧪 Generating tests...');

@@ -4,6 +4,9 @@ import {
   readExistingTests,
   formatExistingTestsForAPI,
   listCommittedSpecs,
+  fitExistingTests,
+  opensRoute,
+  MAX_EXISTING_CONTEXT,
 } from '../src/existing-tests';
 
 describe('existing-tests', () => {
@@ -110,5 +113,48 @@ describe('existing-tests', () => {
       'a.spec.mjs',
       'b.test.mts',
     ]);
+  });
+});
+
+describe('fitExistingTests', () => {
+  const spec = (filename: string, size: number, code = '') => ({
+    filename,
+    code: code + 'x'.repeat(Math.max(0, size - code.length)),
+  });
+
+  it('keeps everything that fits', () => {
+    const tests = [spec('a.spec.ts', 100), spec('b.spec.ts', 100)];
+    expect(fitExistingTests(tests)).toEqual({ kept: tests, left: [] });
+  });
+
+  it('stays under the budget and names what it left out', () => {
+    const tests = Array.from({ length: 10 }, (_, i) => spec(`s${i}.spec.ts`, 40_000));
+    const { kept, left } = fitExistingTests(tests);
+    const used = kept.reduce((n, t) => n + t.filename.length + t.code.length + 20, 0);
+    expect(used).toBeLessThanOrEqual(MAX_EXISTING_CONTEXT);
+    expect(kept).toHaveLength(6);
+    expect(left).toEqual(['s6.spec.ts', 's7.spec.ts', 's8.spec.ts', 's9.spec.ts']);
+  });
+
+  it('puts the preferred specs first', () => {
+    const tests = [spec('a.spec.ts', 150), spec('b.spec.ts', 150, "await page.goto('/notes')")];
+    const { kept, left } = fitExistingTests(tests, opensRoute(['/notes']), 200);
+    expect(kept.map((t) => t.filename)).toEqual(['b.spec.ts']);
+    expect(left).toEqual(['a.spec.ts']);
+  });
+});
+
+describe('opensRoute', () => {
+  const t = (code: string) => ({ filename: 'x.spec.ts', code });
+
+  it('matches a quoted route, with params cut at the first one', () => {
+    const match = opensRoute(['/notes/:id', '/settings']);
+    expect(match(t("page.goto('/notes/12')"))).toBe(true);
+    expect(match(t('page.goto(`/settings`)'))).toBe(true);
+    expect(match(t("page.goto('/billing')"))).toBe(false);
+  });
+
+  it('never matches on the root route alone', () => {
+    expect(opensRoute(['/'])(t("page.goto('/')"))).toBe(false);
   });
 });

@@ -248,6 +248,31 @@ describe('generateAndRunTests', () => {
     expect(report.generationError).toBe('the model returned no usable test code twice');
   });
 
+  it('caps the existing-tests context, specs that open a changed route first', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-ctx-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'e2e'));
+      for (let i = 0; i < 8; i++) {
+        fs.writeFileSync(path.join(dir, 'e2e', `s${i}.spec.ts`), 'x'.repeat(45_000));
+      }
+      fs.writeFileSync(
+        path.join(dir, 'e2e', 'z-dashboard.spec.ts'),
+        "await page.goto('/dashboard');" + 'x'.repeat(45_000)
+      );
+      const client: ILLMClient = {
+        generateTests: jest.fn().mockResolvedValue({ tests: [] }),
+        healTest: jest.fn(),
+      };
+      await generateAndRunTests(mockContext, mockConfig, client, dir);
+      const sent = (client.generateTests as jest.Mock).mock.calls[0][0].existingTests as string[];
+      expect(sent.join('').length).toBeLessThanOrEqual(250_000);
+      expect(sent[0]).toContain('// filename: z-dashboard.spec.ts');
+      expect(sent.length).toBeLessThan(9);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   describe('test details for the PR comment', () => {
     let workDir: string;
     beforeEach(() => {

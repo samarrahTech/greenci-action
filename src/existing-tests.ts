@@ -79,6 +79,56 @@ function scanDirectory(
 }
 
 /**
+ * Most characters of existing specs sent as prompt context. The GreenCI API
+ * refuses a request body over 1 MB (413), and the rest of a request can take
+ * a large share of it (a diff up to 100 KB, bootstrap pages up to 6 x 60 KB,
+ * JSON escaping on top). Without a cap a growing suite eventually failed every
+ * generate call, and with it the customer's check.
+ */
+export const MAX_EXISTING_CONTEXT = 250_000;
+
+/** One spec's share of the budget, as formatExistingTestsForAPI renders it. */
+function contextSize(t: ExistingTest): number {
+  return t.filename.length + t.code.length + 20;
+}
+
+/**
+ * Keep the existing specs that fit the budget, the preferred ones first (on a
+ * PR run: those that open a route the diff touches). Returns the names left
+ * out so the caller can log them.
+ */
+export function fitExistingTests(
+  tests: ExistingTest[],
+  prefer: (t: ExistingTest) => boolean = () => false,
+  budget: number = MAX_EXISTING_CONTEXT
+): { kept: ExistingTest[]; left: string[] } {
+  const ordered = [...tests.filter(prefer), ...tests.filter((t) => !prefer(t))];
+  const kept: ExistingTest[] = [];
+  const left: string[] = [];
+  let used = 0;
+  for (const t of ordered) {
+    const size = contextSize(t);
+    if (used + size > budget) {
+      left.push(t.filename);
+      continue;
+    }
+    kept.push(t);
+    used += size;
+  }
+  return { kept, left };
+}
+
+/**
+ * Does the spec navigate to one of these routes? Route params (`/notes/:id`)
+ * match on the part before the first one; the root route alone matches
+ * nothing, since every spec mentions '/'.
+ */
+export function opensRoute(routes: string[]): (t: ExistingTest) => boolean {
+  const stems = routes.map((r) => r.split('/:')[0]).filter((r) => r.length > 1);
+  return (t) => stems.some((s) => ["'", '"', '`'].some((q) => t.code.includes(q + s)));
+}
+
+/**
  * Formats existing tests for the API's existingTests field.
  * Each string = "// filename: login.spec.ts\n{code}"
  */
