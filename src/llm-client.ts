@@ -49,6 +49,34 @@ export function createLLMClient(config: ActionConfig): ILLMClient {
   }
 }
 
+/**
+ * Most diff a heal request carries. Heals repeat per failing test and per
+ * attempt, so they get less than generate (which the API caps at 100 KB).
+ */
+export const MAX_HEAL_DIFF = 30_000;
+
+/**
+ * The PR diff for a heal request, cut at a line break when long. Without it
+ * the hosted healer is asked whether the change broke the app while seeing
+ * only file names: the API defaults `diff` to '' (BYO-LLM heals already
+ * include it, see buildHealPrompt).
+ */
+export function healDiff(context: ChangeContext): string | undefined {
+  const diff = (context.modifiedFiles ?? [])
+    .map((f) => f.patch || '')
+    .filter(Boolean)
+    .join('\n');
+  if (!diff) return undefined;
+  if (diff.length <= MAX_HEAL_DIFF) return diff;
+  let cut = diff.lastIndexOf('\n', MAX_HEAL_DIFF);
+  if (cut <= 0) {
+    // One huge line: cut by length, never between the halves of a surrogate
+    // pair (the provider rejects a lone surrogate).
+    cut = /[\uD800-\uDBFF]/.test(diff[MAX_HEAL_DIFF - 1]) ? MAX_HEAL_DIFF - 1 : MAX_HEAL_DIFF;
+  }
+  return `${diff.slice(0, cut)}\n… (diff truncated)`;
+}
+
 /** Read an error body safely for diagnostics without throwing. */
 async function readErrorBody(response: Response): Promise<string> {
   try {
@@ -238,6 +266,7 @@ class GreenCIClient implements ILLMClient {
           // every heal request fail schema validation with
           // "Expected string, received object".
           context: {
+            diff: healDiff(request.context),
             changedFiles: request.context.modifiedFiles?.map((f) => f.filename) ?? [],
             routes: request.context.routes?.map((r) => r.path) ?? [],
             components: request.context.components?.map((c) => c.name) ?? [],
