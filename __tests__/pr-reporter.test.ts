@@ -187,6 +187,68 @@ describe('postReport', () => {
       expect(body).toContain('## ⚠️ GreenCI E2E Test Report');
     });
 
+    it('lists what each spec checks, as inert text', async () => {
+      const body = await bodyFor({
+        ...report,
+        testDetails: {
+          'e2e/a.spec.ts': {
+            titles: ['adds a note and keeps it after reload', 'see [x](https://evil) @org/team'],
+            moreTitles: 2,
+            replacedExisting: false,
+          },
+        },
+      });
+      expect(body).toContain(
+        '- ✅ `e2e/a.spec.ts` (3.0s)\n  - `adds a note and keeps it after reload`\n  - `see [x](https://evil) @org/team`\n  - and 2 more\n'
+      );
+      expect(body).not.toContain('updated a spec file');
+    });
+
+    it('marks a spec that replaced a file already in the repo', async () => {
+      const body = await bodyFor({
+        ...report,
+        testDetails: { 'e2e/b.spec.ts': { titles: [], moreTitles: 0, replacedExisting: true } },
+      });
+      expect(body).toContain(
+        '- ✅ `e2e/b.spec.ts` (4.0s) ♻️ **updated a spec file that was already in the repo**\n'
+      );
+    });
+
+    it('does not mark a failing rewrite, which never reaches the branch', async () => {
+      const body = await bodyFor({
+        ...report,
+        testDetails: { 'e2e/c.spec.ts': { titles: [], moreTitles: 0, replacedExisting: true } },
+      });
+      expect(body).toContain('- ❌ `e2e/c.spec.ts` (3.0s)\n');
+      expect(body).not.toContain('updated a spec file');
+    });
+
+    it('caps the titles listed across the comment', async () => {
+      const tests = Array.from({ length: 15 }, (_, i) => ({
+        filename: `e2e/s${i}.spec.ts`,
+        passed: true,
+        duration: 1000,
+      }));
+      const testDetails = Object.fromEntries(
+        tests.map((t) => [
+          t.filename,
+          {
+            titles: Array.from({ length: 10 }, (_, j) => `title ${j}`),
+            moreTitles: 0,
+            replacedExisting: false,
+          },
+        ])
+      );
+      const body = await bodyFor({ ...report, tests, testDetails });
+      expect(body.match(/ {2}- `title \d`/g)).toHaveLength(100);
+      expect(body).toContain('Test titles of the remaining specs are left out');
+    });
+
+    it('renders as before when there are no details', async () => {
+      const body = await bodyFor(report);
+      expect(body).toContain('- ✅ `e2e/a.spec.ts` (3.0s)\n- ✅ `e2e/b.spec.ts` (4.0s)\n');
+    });
+
     it("shows a generation failure as a warning that is not the PR's fault", async () => {
       const body = await bodyFor({
         ...empty,

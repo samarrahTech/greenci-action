@@ -353,7 +353,8 @@ When a generated test fails, GreenCI sends the error context back to the LLM for
 
 GreenCI posts a detailed summary comment on your PR:
 
-- ✅/❌ Test results with pass/fail counts
+- ✅/❌ Test results with pass/fail counts, and under each spec the titles of its tests
+- ♻️ A marker on any passing spec that rewrote a test file already in the repo
 - 🔧 Self-healed test count
 - 📝 List of committed test files
 - 📂 Files analyzed

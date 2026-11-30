@@ -117,6 +117,16 @@ export interface SelfHealRequest {
   context: ChangeContext;
 }
 
+/** What the PR comment says about one generated spec beyond pass/fail. */
+export interface TestDetail {
+  /** The spec's test(...) titles, in order (model output: render as inert text). */
+  titles: string[];
+  /** Titles past the cap, counted so the comment can say "and N more". */
+  moreTitles: number;
+  /** The file existed before this run (a person's spec, or one committed on an earlier push) and this run rewrote it. */
+  replacedExisting: boolean;
+}
+
 export interface RunReport {
   testsGenerated: number;
   testsPassed: number;
@@ -136,6 +146,8 @@ export interface RunReport {
   skippedReason?: string;
   /** Generation failed on GreenCI's side (not the PR's fault); the run was skipped. */
   generationError?: string;
+  /** Per spec filename (as in `tests`): its test titles and whether it replaced a committed file. */
+  testDetails?: Record<string, TestDetail>;
 }
 
 /** What a generate call produced. Zero tests is normal when either note is set. */

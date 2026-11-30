@@ -3,6 +3,8 @@ import { PRContext, RunReport } from './types';
 import { renderRejectedSection } from './assertion-lint';
 
 const COMMENT_MARKER = '<!-- greenci-report -->';
+/** Test titles listed across the whole comment, to stay far below GitHub's 65,536-character limit. */
+const MAX_TITLES_IN_COMMENT = 100;
 
 export async function postReport(
   token: string,
@@ -104,15 +106,38 @@ function buildReportBody(report: RunReport): string {
   // Test details
   if (report.tests.length > 0) {
     body += `### Test Results\n\n`;
+    let titlesShown = 0;
+    let titlesOmitted = false;
     for (const test of report.tests) {
       const icon = test.passed ? '✅' : '❌';
       const dur = (test.duration / 1000).toFixed(1);
-      body += `- ${icon} \`${test.filename}\` (${dur}s)\n`;
+      const detail = report.testDetails?.[test.filename];
+      // Only a passing spec can reach the branch; a failing rewrite stays on
+      // the runner and the file in the repo is untouched.
+      const replaced =
+        test.passed && detail?.replacedExisting
+          ? ' ♻️ **updated a spec file that was already in the repo**'
+          : '';
+      body += `- ${icon} \`${test.filename}\` (${dur}s)${replaced}\n`;
+      // What the spec claims to check, so the reviewer can judge it without
+      // opening the file. Titles are model output: inert text only. Capped
+      // overall so a large run stays under GitHub's comment size limit.
+      if (detail && titlesShown < MAX_TITLES_IN_COMMENT) {
+        for (const title of detail.titles) {
+          body += `  - ${inertText(title)}\n`;
+        }
+        titlesShown += detail.titles.length;
+        if (detail.moreTitles > 0) body += `  - and ${detail.moreTitles} more\n`;
+      } else if (detail && detail.titles.length > 0) {
+        titlesOmitted = true;
+      }
       if (!test.passed && test.error) {
         const errorPreview = test.error.split('\n').slice(0, 5).join('\n');
         body += `  <details><summary>Error</summary>\n\n  \`\`\`\n  ${errorPreview}\n  \`\`\`\n  </details>\n\n`;
       }
     }
+    if (titlesOmitted)
+      body += '\nTest titles of the remaining specs are left out to keep this comment short.\n';
     body += '\n';
   }
 

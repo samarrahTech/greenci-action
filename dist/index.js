@@ -36691,6 +36691,8 @@ exports.postReport = postReport;
 const github = __importStar(__nccwpck_require__(3228));
 const assertion_lint_1 = __nccwpck_require__(3473);
 const COMMENT_MARKER = '<!-- greenci-report -->';
+/** Test titles listed across the whole comment, to stay far below GitHub's 65,536-character limit. */
+const MAX_TITLES_IN_COMMENT = 100;
 async function postReport(token, prContext, report) {
     const octokit = github.getOctokit(token);
     const body = buildReportBody(report);
@@ -36776,15 +36778,39 @@ function buildReportBody(report) {
     // Test details
     if (report.tests.length > 0) {
         body += `### Test Results\n\n`;
+        let titlesShown = 0;
+        let titlesOmitted = false;
         for (const test of report.tests) {
             const icon = test.passed ? '✅' : '❌';
             const dur = (test.duration / 1000).toFixed(1);
-            body += `- ${icon} \`${test.filename}\` (${dur}s)\n`;
+            const detail = report.testDetails?.[test.filename];
+            // Only a passing spec can reach the branch; a failing rewrite stays on
+            // the runner and the file in the repo is untouched.
+            const replaced = test.passed && detail?.replacedExisting
+                ? ' ♻️ **updated a spec file that was already in the repo**'
+                : '';
+            body += `- ${icon} \`${test.filename}\` (${dur}s)${replaced}\n`;
+            // What the spec claims to check, so the reviewer can judge it without
+            // opening the file. Titles are model output: inert text only. Capped
+            // overall so a large run stays under GitHub's comment size limit.
+            if (detail && titlesShown < MAX_TITLES_IN_COMMENT) {
+                for (const title of detail.titles) {
+                    body += `  - ${inertText(title)}\n`;
+                }
+                titlesShown += detail.titles.length;
+                if (detail.moreTitles > 0)
+                    body += `  - and ${detail.moreTitles} more\n`;
+            }
+            else if (detail && detail.titles.length > 0) {
+                titlesOmitted = true;
+            }
             if (!test.passed && test.error) {
                 const errorPreview = test.error.split('\n').slice(0, 5).join('\n');
                 body += `  <details><summary>Error</summary>\n\n  \`\`\`\n  ${errorPreview}\n  \`\`\`\n  </details>\n\n`;
             }
         }
+        if (titlesOmitted)
+            body += '\nTest titles of the remaining specs are left out to keep this comment short.\n';
         body += '\n';
     }
     // Healing evidence — what was changed and why, so heals are reviewable
@@ -38027,13 +38053,67 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.extractTestTitles = extractTestTitles;
 exports.generateAndRunTests = generateAndRunTests;
 const core = __importStar(__nccwpck_require__(7484));
+const fs = __importStar(__nccwpck_require__(9896));
 const safe_paths_1 = __nccwpck_require__(3);
+const results_uploader_1 = __nccwpck_require__(6444);
 const test_runner_1 = __nccwpck_require__(7194);
 const self_healer_1 = __nccwpck_require__(6523);
 const existing_tests_1 = __nccwpck_require__(2738);
 const assertion_lint_1 = __nccwpck_require__(3473);
+const MAX_TITLES = 10;
+const MAX_TITLE_LENGTH = 120;
+// test('...') and test.only/skip/fixme/fail/slow('...'); not test.describe,
+// use or step, and not a method that happens to be called test (/re/.test(s)).
+const TEST_TITLE = /(?<![\w$.])test(?:\.(?:only|skip|fixme|fail|slow))?\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
+/** Decode a string literal's escapes, as Playwright would show the title. */
+function unescapeTitle(raw) {
+    return raw.replace(/\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)/g, (_, e) => {
+        if (e.startsWith('u{')) {
+            const cp = parseInt(e.slice(2, -1), 16);
+            return cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+        }
+        if (e.length > 1)
+            return String.fromCharCode(parseInt(e.slice(1), 16));
+        return e === 'n' || e === 'r' || e === 't' ? ' ' : e;
+    });
+}
+/**
+ * The titles of a spec's tests, so a reviewer can see what each generated
+ * file claims to check without opening the diff. Read from the source with a
+ * regex: a title built at runtime (a variable, a template with ${...}) is
+ * skipped rather than guessed.
+ */
+function extractTestTitles(code) {
+    // Commented-out tests are not tests.
+    const live = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const all = [];
+    for (const m of live.matchAll(TEST_TITLE)) {
+        if (m[1] === '`' && m[2].includes('${'))
+            continue;
+        const title = unescapeTitle(m[2]).trim();
+        if (title)
+            all.push((0, results_uploader_1.clipEnd)(title, MAX_TITLE_LENGTH));
+    }
+    return { titles: all.slice(0, MAX_TITLES), moreTitles: Math.max(0, all.length - MAX_TITLES) };
+}
+/**
+ * Titles of the version on disk: after a heal that is the healed spec, and
+ * after heals that all failed it is the last attempt, which is what the
+ * reported failure ran.
+ */
+function detailFor(test, absolute, replacedExisting) {
+    let code = test.code;
+    try {
+        code = fs.readFileSync(absolute, 'utf-8');
+    }
+    catch {
+        // keep the generated code
+    }
+    return { ...extractTestTitles(code), replacedExisting };
+}
 async function generateAndRunTests(context, config, llmClient, workDir) {
     const startTime = Date.now();
     // 0. Read existing tests from testDir
@@ -38072,6 +38152,21 @@ async function generateAndRunTests(context, config, llmClient, workDir) {
             generationError,
         };
     }
+    // Which targets already exist, before writing replaces them: the prompt
+    // lets the model update a spec in place (a person's, or one GreenCI
+    // committed on an earlier push), and the reviewer should know a file was
+    // rewritten, not added.
+    const preexisting = new Set();
+    for (const t of generatedTests) {
+        try {
+            const resolved = (0, safe_paths_1.resolveTestPath)(workDir, config.testDir, t.filename);
+            if (fs.existsSync(resolved.absolute))
+                preexisting.add(resolved.absolute);
+        }
+        catch {
+            // writeTests reports and drops it
+        }
+    }
     // 2. Write tests to disk. writeTests drops any test whose filename failed
     // validation, so report from what actually landed — not from what the model
     // proposed — or the PR comment claims tests that do not exist on disk.
@@ -38092,6 +38187,20 @@ async function generateAndRunTests(context, config, llmClient, workDir) {
             return false;
         }
     });
+    // Filled from disk once the specs are final (after healing).
+    const describe = () => {
+        const details = {};
+        for (const t of writtenTests) {
+            try {
+                const absolute = (0, safe_paths_1.resolveTestPath)(workDir, config.testDir, t.filename).absolute;
+                details[t.filename] = detailFor(t, absolute, preexisting.has(absolute));
+            }
+            catch {
+                // not written: no detail
+            }
+        }
+        return details;
+    };
     if (writtenTests.length !== generatedTests.length) {
         core.warning(`${generatedTests.length - writtenTests.length} generated test(s) were rejected and not written.`);
     }
@@ -38112,6 +38221,7 @@ async function generateAndRunTests(context, config, llmClient, workDir) {
             })),
             committedFiles: [],
             rejectedTests,
+            testDetails: describe(),
         };
     }
     // 3. Run tests (installing Playwright + a minimal config if the repo lacks them)
@@ -38170,6 +38280,7 @@ async function generateAndRunTests(context, config, llmClient, workDir) {
         healedTests,
         suspectedBugs,
         rejectedTests,
+        testDetails: describe(),
     };
 }
 
