@@ -1,0 +1,137 @@
+# Releases greenci-action. Customers pin @v1, so moving that tag changes every
+# customer's next run; this workflow only moves it after the canary passes and
+# a reviewer approves, then checks a real @v1 run and moves it back if that
+# fails. Steps live in .github/scripts/release.sh.
+#
+# Before running: merge a PR that bumps package.json to the new version and
+# adds its "## vX.Y.Z" section to CHANGELOG.md.
+#
+# Needs the repository secret RELEASE_TOKEN: a fine-grained token for
+#   samarrahTech/greenci-landing: Actions and Pull requests read/write,
+#     Contents read (re-runs the canary PR, starts the bootstrap check and
+#     closes the PR that check opens);
+#   samarrahTech/greenci-action: Contents and Workflows read/write (GitHub
+#     refuses to move a tag with GITHUB_TOKEN when the new commit changes a
+#     workflow file, and GITHUB_TOKEN can never hold the workflows permission).
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, for example 1.6.1 (package.json on main must match)
+        required: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  REPO: ${{ github.repository }}
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Pin the release commit
+        id: sha
+        if: github.ref == 'refs/heads/main'
+        run: echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Refuse anything but main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run this workflow from main, not $GITHUB_REF"
+          exit 1
+
+      - name: Check version, changelog, CI and the approval gate
+        run: .github/scripts/release.sh preflight
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+
+  canary:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Re-run the canary PR on the release commit
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Repository secret RELEASE_TOKEN is not set"
+            exit 1
+          fi
+          .github/scripts/release.sh canary
+        env:
+          SHA: ${{ needs.preflight.outputs.sha }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+  publish:
+    needs: [preflight, canary]
+    runs-on: ubuntu-latest
+    # Required reviewers on this environment are the approval step.
+    # preflight fails if the environment has none.
+    environment: release
+    outputs:
+      old_sha: ${{ steps.publish.outputs.old_sha }}
+      previous_release: ${{ steps.publish.outputs.previous_release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          persist-credentials: false
+
+      - name: Tag, move the major tag, publish the Release
+        id: publish
+        run: .github/scripts/release.sh publish
+        env:
+          SHA: ${{ needs.preflight.outputs.sha }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+  verify:
+    needs: [preflight, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run a bootstrap pinned to the major tag
+        run: .github/scripts/release.sh verify
+        env:
+          SHA: ${{ needs.preflight.outputs.sha }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+  rollback:
+    needs: [preflight, publish, verify]
+    if: failure() && needs.publish.outputs.old_sha != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Move the major tag back
+        run: .github/scripts/release.sh rollback
+        env:
+          OLD_SHA: ${{ needs.publish.outputs.old_sha }}
+          PREVIOUS_RELEASE: ${{ needs.publish.outputs.previous_release }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}

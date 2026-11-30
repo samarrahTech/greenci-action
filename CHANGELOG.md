@@ -1,0 +1,34 @@
+# Changelog
+
+Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x release. Each section below is also the text of its GitHub Release. Releases before 1.6.0 are on the [Releases page](https://github.com/samarrahTech/greenci-action/releases).
+
+## v1.6.0
+
+### Changed (read before upgrading)
+- **`base-url` now wins over `baseURL` in your own Playwright config.** If your workflow sets `base-url` and your repo has a `playwright.config`, tests run against `base-url`. Before, the config's value was used and the input was ignored. If you copied `base-url: http://localhost:3000` from the README but serve the app elsewhere through your config, either remove the input or set it to the right address. Leaving `base-url` unset keeps your config in charge. Projects in your config that point at a different app keep their own URL, and `webServer` is skipped when `base-url` is not a local address. (#49)
+- **`auto-commit` with an empty or unreadable value no longer commits.** `auto-commit: ''` (for example a `vars.X` that is not defined) used to fall back to `true`. It now means no commit, with a warning. `true` and `false` are accepted in any casing; before, `True` silently meant `false`. (#50)
+- **`page-snapshot` with an empty value turns snapshots off**, with a warning. Before, it meant "send". (#50)
+- **`max-retries: 0` now reports failed tests.** Before, a run with failing tests and `max-retries: 0` reported 0 failed, in the PR comment and in the `tests-failed` output. If your workflow gates on `tests-failed`, it may start failing where it used to pass by mistake. (#53)
+- **Failed generated tests now fail the check.** Before, a PR run could report "0 of 1 passing" in its comment and still finish green. Set `fail-on-test-failure: false` to keep the old report-only behavior. Bootstrap runs are unchanged. (#54)
+
+### Fixed
+- A run pointed at a preview deployment tested `localhost` instead when the repo had its own Playwright config. (#49)
+- GreenCI no longer spends self-heal attempts when the app cannot be reached at all. The report names the address that did not answer. (#50)
+- Running one spec no longer also runs other specs whose names contain it (`add.spec.ts` used to run `expenses-add.spec.ts` too) and report their failures against it. The sign-in setup is matched the same way. (#51)
+- When the same test fails in several browsers, the healer now sees each browser's page when they differ, not just one. (#51)
+- The healer is told which route the test last opened before it failed, so it stops blaming the wrong page. (#51)
+- Playwright configs named `.mts`, `.cts` and `.cjs` are now recognised. Before, GreenCI wrote a second config next to them. (#49)
+- A run with many long heal verdicts was dropped by the dashboard (HTTP 413). The action now sends at most 50 verdicts, suspected app bugs first, with long reasoning cut and marked. (#52)
+- When the app is down, a suite with sign-in no longer tells you to check your test credentials. No spec is run and each test reports that nothing answered at the app's address. (#53)
+- A bootstrap PR on a repo that did not have Playwright now adds `@playwright/test` to `devDependencies`, with the lockfile, so the merged PR no longer breaks `tsc` and lint. Works with npm, pnpm, Bun (`bun.lock`) and Yarn 2+ without Plug'n'Play; other setups keep the manual instructions. It is left out, with a warning, when the checkout's `package.json` or lockfile is not what the default branch holds. (#56)
+- In a monorepo, running `e2e/add.spec.ts` no longer also runs `packages/app/e2e/add.spec.ts`. (#58)
+
+### Added
+- A warning when `page-snapshot: false` is set but a Playwright trace is uploaded (`project-id`): the trace still contains the failing page. (#52)
+- One log line when `base-url` overrides your config, naming the address the tests use. (#50)
+
+### Docs and smaller changes
+- Monorepos: the sign-in setup runs only `<test-dir>/auth.setup.ts`, not every `auth.setup.ts` in the repository. Repositories that keep the setup elsewhere are unaffected. (#60)
+- README: new section on workers and sharding for the committed suite. (#61)
+- README: test-login hook for OAuth and SSO sign-in, replacing "ask us". (#62)
+- README: examples use Node 24 and current checkout/setup-node/cache majors, and set `persist-credentials: false` in every job that runs generated tests. (#67)
