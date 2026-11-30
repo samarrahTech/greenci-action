@@ -15,6 +15,7 @@ import { runBootstrap } from './bootstrap-runner';
 import { resolveTestPath } from './safe-paths';
 import { removeBaseUrlOverride } from './test-runner';
 import { concludeRun } from './outcome';
+import { buildRequirements } from './requirements';
 import type { RunReport } from './types';
 
 async function run(): Promise<void> {
@@ -146,6 +147,13 @@ async function run(): Promise<void> {
       core.info('🔍 Analyzing changes...');
       const changeContext = buildChangeContext(testableFiles);
       core.info(changeContext.summary);
+      changeContext.requirements = buildRequirements({
+        workDir,
+        requirementsFile: config.requirementsFile,
+        journeys: config.journeys,
+        pr: config.prDescription ? { title: prContext.title, body: prContext.body } : undefined,
+        changedFiles: allFiles.map((f) => f.filename),
+      });
 
       // 4. Generate and run tests
       const llmClient = createLLMClient(config);
@@ -196,7 +204,7 @@ async function run(): Promise<void> {
     if (config.apiKey && !ranNothing) {
       await uploadResults(config.greenCIApiUrl, config.apiKey, prContext, report);
     }
-    const projectId = core.getInput('project-id');
+    const projectId = config.projectId;
     if (config.apiKey && projectId) {
       const runIdStr = process.env.GITHUB_RUN_ID || 'unknown';
       const testResultsDir = path.join(workDir, 'test-results');

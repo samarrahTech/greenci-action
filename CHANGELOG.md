@@ -5,7 +5,12 @@ Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x rele
 ## Unreleased
 
 ### Added
+- **Product requirements on PR runs.** New input `requirements-file` (a path in your repo, for example `.greenci/requirements.md`) sends your business rules with every generate and self-heal request, so tests check what the product should do, and the healer can call a failure a likely app bug when the app breaks a stated rule. `journeys`, when set, is sent the same way on PR runs. New input `pr-description` (default `false`) adds the pull request title and description; whoever opens the PR writes that text, so the prompt labels it as unreviewed. Each source is its own labelled block, and a requirements file or workflow the pull request itself changes is labelled unreviewed too; together they are capped at 8,000 characters, the file first, and the log says what was cut. Same prompt in hosted and BYO-LLM modes.
+- Usage is attributed to your GreenCI project from the repository name, with no input needed. `project-id`, when set, is sent too; an ID that is not on your account logs a warning instead of failing the run.
 - Migrate mode now heals converted specs that fail their run, as generated tests are healed (up to `max-retries` attempts; a healed version that passes is what gets committed; a likely app bug is flagged, not healed), and the migration comment says per file whether it passed first time, was healed, still fails, looks like an app bug, or was not run because nothing answered at `base-url`.
+
+### Changed
+- BYO-LLM self-heal prompts now list the changed files, routes, components and API endpoints, as the hosted healer does.
 
 ## v1.7.0
 

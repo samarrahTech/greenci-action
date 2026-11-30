@@ -16,6 +16,7 @@ jest.mock('../src/trace-uploader');
 // Real fetch otherwise: every generate-path test POSTed to the production
 // /v1/results with a fake key (GC-270).
 jest.mock('../src/results-uploader');
+jest.mock('../src/requirements');
 
 import { getConfig } from '../src/config';
 import { getPRContext, getChangedFiles, filterTestableFiles } from '../src/diff-parser';
@@ -27,6 +28,7 @@ import { postReport } from '../src/pr-reporter';
 import { runMigration, buildMigrationReportBody } from '../src/migrator';
 import { runConvertedSpecs } from '../src/migration-verifier';
 import { uploadTraces } from '../src/trace-uploader';
+import { buildRequirements } from '../src/requirements';
 
 const mockConfig = {
   apiKey: 'mock-key',
@@ -110,6 +112,51 @@ describe('index (run)', () => {
     expect(getPRContext).toHaveBeenCalled();
     expect(getChangedFiles).toHaveBeenCalled();
     expect(generateAndRunTests).toHaveBeenCalled();
+  });
+
+  describe('requirements (GC-246)', () => {
+    it('builds them without the PR description by default, and sends them with the context', async () => {
+      (getConfig as jest.Mock).mockReturnValue({
+        ...mockConfig,
+        requirementsFile: '.greenci/requirements.md',
+        journeys: 'Sign in',
+      });
+      (getPRContext as jest.Mock).mockReturnValue({ ...mockPRContext, title: 'T', body: 'B' });
+      (buildRequirements as jest.Mock).mockReturnValue('### Journeys (from the workflow)\nSign in');
+      await executeRun();
+      expect(buildRequirements).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requirementsFile: '.greenci/requirements.md',
+          journeys: 'Sign in',
+          pr: undefined,
+        })
+      );
+      expect((generateAndRunTests as jest.Mock).mock.calls[0][0].requirements).toBe(
+        '### Journeys (from the workflow)\nSign in'
+      );
+    });
+
+    it('passes the PR title and body only with pr-description: true', async () => {
+      (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, prDescription: true });
+      (getPRContext as jest.Mock).mockReturnValue({ ...mockPRContext, title: 'T', body: 'B' });
+      await executeRun();
+      expect(buildRequirements).toHaveBeenCalledWith(
+        expect.objectContaining({ pr: { title: 'T', body: 'B' } })
+      );
+    });
+  });
+
+  it('uploads traces with the project-id from the config', async () => {
+    (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, projectId: 'p1' });
+    await executeRun();
+    expect(uploadTraces).toHaveBeenCalledWith(
+      expect.any(String),
+      'https://api.greenci.ai',
+      'mock-key',
+      'p1',
+      expect.any(String),
+      true
+    );
   });
 
   it('should skip when no testable files', async () => {

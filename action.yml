@@ -14,9 +14,17 @@ inputs:
     required: false
     default: 'generate'
   journeys:
-    description: 'Bootstrap mode: critical user journeys in plain English, one per line. Mention URL paths (e.g. /login) to have those pages loaded in headless Chromium, signed out, and their content captured for selector grounding.'
+    description: 'Bootstrap mode: critical user journeys in plain English, one per line. Mention URL paths (e.g. /login) to have those pages loaded in headless Chromium, signed out, and their content captured for selector grounding. On PR runs, when set, they are also sent as requirements (see requirements-file).'
     required: false
     default: ''
+  requirements-file:
+    description: "PR runs: path in the repo to a plain-text or Markdown file of product requirements (business rules), for example .greenci/requirements.md. Its text is sent with generate and self-heal requests so tests check what the product should do. A missing file warns and the run continues. Requirements are capped at 8,000 characters in all; this file gets the room first"
+    required: false
+    default: ''
+  pr-description:
+    description: "PR runs: also send the pull request title and description as requirements. Whoever opens the PR writes that text, so it is labelled as unreviewed; 'false' (the default) leaves it out"
+    required: false
+    default: 'false'
   cypress-dir:
     description: 'Cypress tests directory (for migrate mode)'
     required: false
@@ -66,7 +74,7 @@ inputs:
     required: false
     default: 'https://api.greenci.ai'
   project-id:
-    description: 'GreenCI project ID for dashboard trace uploads'
+    description: 'GreenCI project ID for dashboard trace uploads. Usage is attributed to your project from the repository name without it; when set, it is also sent for that, and an ID that is not on your account logs a warning instead of failing the run'
     required: false
     default: ''
   github-token:

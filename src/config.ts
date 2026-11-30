@@ -98,5 +98,13 @@ export function getConfig(): ActionConfig {
     cypressDir: core.getInput('cypress-dir') || 'cypress/e2e',
     journeys,
     existingSuite: existingSuiteInput(),
+    requirementsFile: core.getInput('requirements-file').trim(),
+    prDescription: booleanInput(
+      'pr-description',
+      false,
+      'not sending the pull request title and description'
+    ),
+    repository: process.env.GITHUB_REPOSITORY || undefined,
+    projectId: core.getInput('project-id').trim() || undefined,
   };
 }
