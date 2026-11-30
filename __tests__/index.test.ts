@@ -12,6 +12,9 @@ jest.mock('../src/git-ops');
 jest.mock('../src/pr-reporter');
 jest.mock('../src/migrator');
 jest.mock('../src/trace-uploader');
+// Real fetch otherwise: every generate-path test POSTed to the production
+// /v1/results with a fake key (GC-270).
+jest.mock('../src/results-uploader');
 
 import { getConfig } from '../src/config';
 import { getPRContext, getChangedFiles, filterTestableFiles } from '../src/diff-parser';
