@@ -2,7 +2,7 @@
 
 Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x release. Each section below is also the text of its GitHub Release. Releases before 1.6.0 are on the [Releases page](https://github.com/samarrahTech/greenci-action/releases).
 
-## Unreleased
+## v1.7.0
 
 ### Changed
 - **Bootstrap now renders your pages in a browser before generating.** The pages your journeys name are loaded in headless Chromium, signed out, and the model gets the DOM after the page's JavaScript ran (load, then up to 5 seconds of network idle). Before, it got the HTML the server returns, which for client-rendered apps (most Vite, Lovable and Bolt apps) is an empty root element. Each page gets a fresh browser context. A page that redirects (for example a signed-out page sending you to `/login`) is captured under the path it landed on, never under the one the journey named. A page the browser cannot load falls back to the server's HTML, and so does the whole capture when the browser does not start or takes too long. Playwright is now installed before the capture instead of after generation. The browser runs with the same credential-free environment as the tests.
@@ -16,6 +16,9 @@ Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x rele
 - A repo with a large committed suite no longer fails generation with HTTP 413. Every existing spec was sent as context, with no total limit, and past the API's 1 MB request limit every generate call failed, and with it the check. The context is now capped (250,000 characters); on PR runs the specs that open a route the change touches go first, and the log names the ones left out.
 - The bootstrap pull request no longer says later pull requests keep the suite up to date: they write and run tests for each change, not the whole suite. Its journey list is now headed "Journeys you listed", and when a spec failed it says that journey is not covered yet.
 - With the hosted provider, the self-healer now sees the pull request's code change when it decides whether a failing test is a test problem or a likely app bug. Before, it got only the changed file names (BYO-LLM heals already had the diff). Long diffs are cut to 30,000 characters. The diff is the same one already sent to generate tests.
+
+### Docs
+- README: bootstrap page capture described as it now works (headless Chromium, redirects, server-HTML fallback), and a new "Your own tests" section on keeping your own specs in `test-dir` and how GreenCI treats them.
 
 ## v1.6.0
 
