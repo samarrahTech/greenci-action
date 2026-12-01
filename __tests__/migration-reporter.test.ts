@@ -1,5 +1,5 @@
 import { buildMigrationReportBody } from '../src/migration-reporter';
-import { MigrationReport } from '../src/types';
+import { MigrationReport, MigrationResult } from '../src/types';
 
 describe('buildMigrationReportBody', () => {
   const baseReport: MigrationReport = {
@@ -112,35 +112,76 @@ describe('buildMigrationReportBody', () => {
     expect(body).not.toContain('File Details');
   });
 
-  it("shows each file's run result and lists the ones that failed", () => {
+  const file = (target: string, run: MigrationResult['run']): MigrationResult => ({
+    ...baseReport.files[0],
+    source: target.replace('e2e/', 'cypress/').replace('.spec.', '.cy.'),
+    target,
+    run,
+  });
+
+  it('says per file how its run went', () => {
     const body = buildMigrationReportBody({
       ...baseReport,
       files: [
-        { ...baseReport.files[0], run: { passed: true } },
-        { ...baseReport.files[1], run: { passed: false, error: 'Timeout\nwaiting for locator' } },
-        baseReport.files[2],
+        file('e2e/a.spec.ts', { outcome: 'passed' }),
+        file('e2e/b.spec.ts', { outcome: 'healed', attempts: 2 }),
+        file('e2e/c.spec.ts', { outcome: 'healed', attempts: 1 }),
+        file('e2e/d.spec.ts', { outcome: 'failing', attempts: 2, error: 'Timeout\nwaiting' }),
+        file('e2e/e.spec.ts', {
+          outcome: 'app-bug',
+          attempts: 1,
+          reasoning: 'The total is wrong',
+          error: 'expected 10',
+        }),
+        file('e2e/f.spec.ts', { outcome: 'not-run', error: 'Nothing answered at http://x' }),
+        file('e2e/g.spec.ts', undefined),
       ],
     });
     expect(body).toContain('| Ran |');
-    expect(body).toContain('| ✅ passed |');
-    expect(body).toContain('| ❌ failed |');
-    expect(body).toContain('### ❌ Converted Specs That Failed When Run');
-    expect(body).toContain('- `e2e/nav.spec.ts`');
-    expect(body).toContain('waiting for locator');
+    const row = (target: string) => body.split('\n').find((l) => l.includes(`| \`${target}\` |`));
+    expect(row('e2e/a.spec.ts')).toContain('| ✅ passed first time |');
+    expect(row('e2e/b.spec.ts')).toContain('| 🔧 healed (2 attempts) |');
+    expect(row('e2e/c.spec.ts')).toContain('| 🔧 healed (1 attempt) |');
+    expect(row('e2e/d.spec.ts')).toContain('| ❌ still failing (2 attempts) |');
+    expect(row('e2e/e.spec.ts')).toContain('| 🚨 suspected app bug |');
+    expect(row('e2e/f.spec.ts')).toContain('| ⏸️ not run |');
+    expect(row('e2e/g.spec.ts')).toContain('| — |');
+
+    const section = (heading: string) => {
+      const start = body.indexOf(heading);
+      expect(start).toBeGreaterThan(-1);
+      return body.slice(start, body.indexOf('\n### ', start + 1));
+    };
+    expect(section('### 🔧 Converted Specs GreenCI Healed')).toContain(
+      '- `e2e/b.spec.ts` (2 attempts)'
+    );
+    const failing = section('### ❌ Converted Specs That Still Fail');
+    expect(failing).toContain('- `e2e/d.spec.ts` (2 attempts)');
+    expect(failing).toContain('waiting');
+    expect(failing).not.toContain('e2e/e.spec.ts');
+    const bugs = section('### 🚨 Possible App Bugs');
+    expect(bugs).toContain('- `e2e/e.spec.ts`');
+    expect(bugs).toContain('<summary>Why</summary>');
+    expect(bugs).toContain('The total is wrong');
+    expect(bugs).toContain('expected 10');
+    const notRun = section('### ⏸️ Converted Specs Not Run');
+    expect(notRun).toContain('- `e2e/f.spec.ts`');
+    expect(notRun).toContain('Nothing answered at http://x');
   });
 
-  it('marks files that were not run', () => {
+  it('shows no run sections when nothing ran', () => {
     const body = buildMigrationReportBody(baseReport);
     expect(body).toContain('| — |');
-    expect(body).not.toContain('Failed When Run');
+    expect(body).not.toContain('Still Fail');
+    expect(body).not.toContain('Healed');
+    expect(body).not.toContain('Not Run');
+    expect(body).not.toContain('App Bugs');
   });
 
   it('keeps a multi-line error with backticks inside its block', () => {
     const body = buildMigrationReportBody({
       ...baseReport,
-      files: [
-        { ...baseReport.files[0], run: { passed: false, error: 'line one\n```\nline three' } },
-      ],
+      files: [file('e2e/a.spec.ts', { outcome: 'failing', error: 'line one\n```\nline three' })],
     });
     expect(body).toContain('  ````\n  line one\n  ```\n  line three\n  ````\n');
   });

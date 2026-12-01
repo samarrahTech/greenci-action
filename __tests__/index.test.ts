@@ -141,7 +141,9 @@ describe('index (run)', () => {
     expect(runConvertedSpecs).toHaveBeenCalledWith(
       expect.objectContaining({ converted: 2 }),
       expect.anything(),
-      expect.any(String)
+      expect.any(String),
+      // The heal needs the same client generate uses.
+      (createLLMClient as jest.Mock).mock.results[0].value
     );
   });
 

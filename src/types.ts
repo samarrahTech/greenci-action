@@ -226,8 +226,24 @@ export interface MigrationResult {
   status: 'converted' | 'needs-review' | 'failed';
   notes: string[];
   confidence: number;
-  /** One run of the converted spec against the app; absent when it was not run. */
-  run?: { passed: boolean; error?: string };
+  /** The converted spec's run against the app (and its heal); absent when Playwright could not be set up. */
+  run?: MigrationRun;
+}
+
+/**
+ * passed: passed its first run. healed: failed, and a heal that passed
+ * replaced the converted code. failing: still fails (heals ran out, were
+ * off, or could not apply). app-bug: the healer judged the failure a likely
+ * app regression and did not heal it. not-run: nothing answered at the app.
+ */
+export interface MigrationRun {
+  outcome: 'passed' | 'healed' | 'failing' | 'app-bug' | 'not-run';
+  /** Heal requests sent for this spec. */
+  attempts?: number;
+  /** The failure as it stands (failing, app-bug), or why it did not run (not-run). */
+  error?: string;
+  /** app-bug: the healer's reasoning. */
+  reasoning?: string;
 }
 
 export interface MigrationReport {

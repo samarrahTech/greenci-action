@@ -14,7 +14,10 @@ import { unreachableOrigin, unreachableResult } from './unreachable';
 
 export interface HealingOutcome {
   healed: GeneratedTest[];
+  /** One per input failure, in input order: the healed run, or the failure as it stands. */
   results: TestResult[];
+  /** Heal requests made for each input failure, in input order (0 when none was sent). */
+  attempts: number[];
   suspectedBugs: SuspectedBug[];
   /** Failures caused by auth (missing session, or a setup that couldn't sign
    *  in) — deterministically classified, never sent to the LLM healer. */
@@ -32,10 +35,14 @@ export async function healFailedTests(
 ): Promise<HealingOutcome> {
   const healed: GeneratedTest[] = [];
   const results: TestResult[] = [];
+  const attempts: number[] = [];
   const suspectedBugs: SuspectedBug[] = [];
   const authBlocked: { filename: string; error?: string; kind: AuthFailureKind }[] = [];
 
   for (const { test, result } of failedTests) {
+    // Every path through this loop pushes exactly one result; attempts stays
+    // aligned with it, and is counted up only when a heal request goes out.
+    attempts.push(0);
     // Nothing answered at the app's address: no edit to the test can fix
     // that, so do not spend heal calls on it. Checked before the auth
     // classifier, which would otherwise read a dead app as a sign-in problem.
@@ -78,6 +85,7 @@ export async function healFailedTests(
 
     for (let attempt = 1; attempt <= config.maxRetries; attempt++) {
       core.info(`🔧 Self-healing ${test.filename} (attempt ${attempt}/${config.maxRetries})`);
+      attempts[attempts.length - 1] = attempt;
 
       try {
         const healedTest = await llmClient.healTest(
@@ -164,5 +172,5 @@ export async function healFailedTests(
     }
   }
 
-  return { healed, results, suspectedBugs, authBlocked };
+  return { healed, results, attempts, suspectedBugs, authBlocked };
 }

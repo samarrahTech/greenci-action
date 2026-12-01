@@ -28,6 +28,11 @@ const API_PATTERNS = [
 
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
+/** For heals outside a PR diff (bootstrap, migrate): no change, only a label. */
+export function emptyChangeContext(summary: string): ChangeContext {
+  return { routes: [], components: [], apiEndpoints: [], modifiedFiles: [], summary };
+}
+
 export function buildChangeContext(files: ChangedFile[]): ChangeContext {
   const routes = extractRoutes(files);
   const components = extractComponents(files);

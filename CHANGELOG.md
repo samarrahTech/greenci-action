@@ -2,6 +2,11 @@
 
 Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x release. Each section below is also the text of its GitHub Release. Releases before 1.6.0 are on the [Releases page](https://github.com/samarrahTech/greenci-action/releases).
 
+## Unreleased
+
+### Added
+- Migrate mode now heals converted specs that fail their run, as generated tests are healed (up to `max-retries` attempts; a healed version that passes is what gets committed; a likely app bug is flagged, not healed), and the migration comment says per file whether it passed first time, was healed, still fails, looks like an app bug, or was not run because nothing answered at `base-url`.
+
 ## v1.7.0
 
 ### Changed
