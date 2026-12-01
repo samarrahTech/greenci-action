@@ -1,4 +1,12 @@
-import { createLLMClient, healDiff, MAX_HEAL_DIFF } from '../src/llm-client';
+import * as core from '@actions/core';
+import {
+  createLLMClient,
+  healDiff,
+  logApiWarnings,
+  MAX_API_WARNINGS,
+  MAX_HEAL_DIFF,
+  resetApiWarnings,
+} from '../src/llm-client';
 import { ActionConfig, ChangeContext } from '../src/types';
 
 jest.mock('@actions/core');
@@ -104,6 +112,47 @@ describe('GreenCIClient', () => {
       );
     });
 
+    it('sends requirements, repository and project id (GC-246, GC-252)', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({ tests: [] }),
+      });
+      await client.generateTests(
+        { ...mockContext, requirements: 'rules' },
+        { ...mockConfig, repository: 'acme/shop', projectId: 'p1' }
+      );
+      const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+      expect(body.context.requirements).toBe('rules');
+      expect(body.config).toEqual(
+        expect.objectContaining({ repository: 'acme/shop', projectId: 'p1' })
+      );
+    });
+
+    it('leaves requirements and project id out when there are none', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({ tests: [] }),
+      });
+      await client.generateTests(mockContext, mockConfig);
+      const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+      expect('requirements' in body.context).toBe(false);
+      expect('projectId' in body.config).toBe(false);
+    });
+
+    it('logs the warnings the API returns', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          tests: [],
+          warnings: ['generate: project-id is not on this account'],
+        }),
+      });
+      await client.generateTests(mockContext, mockConfig);
+      expect(core.warning).toHaveBeenCalledWith(
+        'GreenCI API: generate: project-id is not on this account'
+      );
+    });
+
     it('should throw on API error instead of committing mock tests', async () => {
       (global.fetch as jest.Mock).mockResolvedValue({
         ok: false,
@@ -189,6 +238,23 @@ describe('GreenCIClient', () => {
   });
 
   describe('bootstrapTests', () => {
+    it('sends repository and project id, and logs API warnings', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({ tests: [], warnings: ['bootstrap: unknown project'] }),
+      });
+      await client.bootstrapTests!(['Sign in'], [], {
+        ...mockConfig,
+        repository: 'acme/shop',
+        projectId: 'p1',
+      });
+      const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+      expect(body.config).toEqual(
+        expect.objectContaining({ repository: 'acme/shop', projectId: 'p1' })
+      );
+      expect(core.warning).toHaveBeenCalledWith('GreenCI API: bootstrap: unknown project');
+    });
+
     it('keeps the original network error as cause', async () => {
       const networkError = new Error('socket hang up');
       (global.fetch as jest.Mock).mockRejectedValue(networkError);
@@ -369,6 +435,27 @@ describe('GreenCIClient', () => {
       expect(typeof body.test.code).toBe('string');
     });
 
+    it('sends requirements and attribution, and no model, with the heal (GC-246, GC-252)', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          test: { filename: 'e2e/a.spec.ts', code: 'x', description: '', confidence: 1 },
+        }),
+      });
+      await client.healTest(
+        {
+          test: { filename: 'e2e/a.spec.ts', code: 'broken', description: '', confidence: 0.5 },
+          error: 'timeout',
+          attempt: 1,
+          context: { ...mockContext, requirements: '### Journeys (from the workflow)\nx' },
+        },
+        { ...mockConfig, llmModel: 'some-model', repository: 'acme/shop', projectId: 'p1' }
+      );
+      const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+      expect(body.context.requirements).toBe('### Journeys (from the workflow)\nx');
+      expect(body.config).toEqual({ repository: 'acme/shop', projectId: 'p1' });
+    });
+
     it('should throw on API failure so the heal attempt is not silently wasted', async () => {
       (global.fetch as jest.Mock).mockResolvedValue({
         ok: false,
@@ -427,6 +514,41 @@ describe('GreenCIClient', () => {
       const result = await client.migrateTest!('cy source', 'static code', mockConfig);
       expect(result).toBe('static code');
     });
+  });
+});
+
+describe('logApiWarnings', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetApiWarnings();
+  });
+
+  it('logs at most MAX_API_WARNINGS per run, across calls', () => {
+    logApiWarnings({ warnings: ['w1', 'w2', 'w3'] });
+    logApiWarnings({ warnings: ['w4', 'w5', 'w6', 'w7'] });
+    expect(core.warning).toHaveBeenCalledTimes(MAX_API_WARNINGS);
+  });
+
+  it('logs each warning once per run, capped', () => {
+    logApiWarnings({ warnings: ['once-only warning', 'once-only warning', 42, 'x'.repeat(900)] });
+    logApiWarnings({ warnings: ['once-only warning'] });
+    const calls = (core.warning as jest.Mock).mock.calls.map((c) => c[0] as string);
+    expect(calls.filter((c) => c.includes('once-only warning'))).toHaveLength(1);
+    expect(calls.every((c) => c.length <= 'GreenCI API: '.length + 500)).toBe(true);
+  });
+
+  it('drops junk and duplicates before the cap, so a real warning still gets through', () => {
+    logApiWarnings({
+      warnings: [1, 2, 3, 4, 5, 'dup', 'dup', 'dup', 'dup', 'dup', '', 'real warning'],
+    });
+    expect(core.warning).toHaveBeenCalledWith('GreenCI API: real warning');
+  });
+
+  it('ignores a body without warnings', () => {
+    logApiWarnings({ tests: [] });
+    logApiWarnings(null);
+    logApiWarnings({ warnings: 'not an array' });
+    expect(core.warning).not.toHaveBeenCalled();
   });
 });
 

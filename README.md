@@ -95,8 +95,10 @@ jobs:
 | `page-snapshot` | Send Playwright's accessibility snapshot of the failing page with self-heal requests; `false` leaves the snapshot out (the error output, which can quote page text, is still sent; trace uploads are controlled by `project-id`) | ❌ | `true` |
 | `greenci-api-url` | GreenCI API endpoint | ❌ | `https://api.greenci.ai` |
 | `mode` | Operation mode (`generate`, `bootstrap`, or `migrate`) | ❌ | `generate` |
-| `journeys` | Bootstrap mode: critical user journeys in plain English, one per line (mention URL paths like `/login` to ground selectors in that page's real HTML) | ❌ | `''` |
-| `project-id` | GreenCI project ID — enables trace uploads to the dashboard (copy it from your project page at app.greenci.ai) | ❌ | `''` |
+| `journeys` | Bootstrap mode: critical user journeys in plain English, one per line (mention URL paths like `/login` to ground selectors in that page's real HTML). On PR runs, when set, they are also sent as requirements | ❌ | `''` |
+| `requirements-file` | PR runs: path in the repo to a plain-text or Markdown file of product requirements (business rules), for example `.greenci/requirements.md`. Its text is sent with generate and self-heal requests, so tests check what the product should do and the healer can tell a broken rule from a broken test. A missing file logs a warning and the run continues. PR runs read the pull request's copy, so when the pull request changes the file (or a workflow file, for `journeys`) the prompt labels that text as changed by the pull request and unreviewed. Requirements (this file, then `journeys`, then the PR description) are capped at 8,000 characters in all; the file gets the room first and the log says what was cut | ❌ | `''` |
+| `pr-description` | PR runs: also send the pull request title and description as requirements. Whoever opens the PR (a person or an AI agent) writes that text, so the prompt labels it as unreviewed. `true` or `false`, any casing | ❌ | `false` |
+| `project-id` | GreenCI project ID — enables trace uploads to the dashboard (copy it from your project page at app.greenci.ai). Not needed for usage per project: the API finds your project from the repository name. When set, it is used for that too; an ID that is not on your account logs a warning and the run goes on | ❌ | `''` |
 | `github-token` | Token for PR comments and auto-commit | ❌ | `${{ github.token }}` |
 | `cypress-dir` | Cypress tests directory (for migrate mode) | ❌ | `cypress/e2e` |
 
@@ -377,13 +379,15 @@ GreenCI posts a detailed summary comment on your PR:
 
 ## Data Sent to the GreenCI API
 
-**BYO-LLM mode (`llm-provider: anthropic` or `openai`):** the payloads below go directly from your runner to your chosen LLM provider under your own key; the action does not send them to the GreenCI API. If you also set `api-key` (for the dashboard), the action posts run results to the GreenCI API. Those include test filenames and verdict reasoning, which can quote your test code or page text (see "What the API keeps" below). With `project-id` set as well, it also uploads Playwright traces.
+**BYO-LLM mode (`llm-provider: anthropic` or `openai`):** the payloads below (the requirements included) go directly from your runner to your chosen LLM provider under your own key; the action does not send them to the GreenCI API. If you also set `api-key` (for the dashboard), the action posts run results to the GreenCI API. Those include test filenames and verdict reasoning, which can quote your test code or page text (see "What the API keeps" below). With `project-id` set as well, it also uploads Playwright traces.
 
 **Hosted mode (`llm-provider: greenci`, the default):** to generate and heal tests, the action sends the following to the GreenCI API (`greenci-api-url`, default `https://api.greenci.ai`):
 
 - The PR diff (patch hunks of changed files) and the list of changed file paths
 - Detected routes, component names, and API endpoint signatures
 - The contents of your existing E2E test files (so generated tests match your conventions)
+- On pull request runs, product requirements, when you set them: the text of `requirements-file`, your `journeys`, and, only with `pr-description: true`, the pull request title and description (8,000 characters in all, on generate and self-heal requests; not stored)
+- The repository name (`owner/repo`) and, if set, `project-id`, so usage is counted against your project on the dashboard
 - On bootstrap: the page content of the app pages your journeys name, as loaded in a headless browser without signing in (or the HTML your server returns, if the browser cannot load a page)
 - On self-heal: the failing test's code, its error output, the PR diff on pull request runs (cut to 30,000 characters), and Playwright's accessibility snapshot of the page the test had reached when it failed, with the path of the test's last `page.goto` before the failing line when the source shows one (roles, labels and visible text, which can include the test user's data on signed-in pages; capped at 8,000 characters; the snapshot itself is not stored, but the heal verdict's short reasoning, which is stored and shown in the PR report, can quote it; set `page-snapshot: false` to leave the snapshot out; Playwright's error output can still quote text from the page)
 - On migrate: your Cypress test source

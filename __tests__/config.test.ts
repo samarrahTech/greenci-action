@@ -37,8 +37,51 @@ describe('getConfig', () => {
         mode: '',
         'cypress-dir': '',
         'existing-suite': 'off',
+        'pr-description': 'false',
       };
       return defaults[name] ?? '';
+    });
+  });
+
+  describe('requirements and attribution inputs (GC-246, GC-252)', () => {
+    afterEach(() => {
+      delete process.env.GITHUB_REPOSITORY;
+    });
+
+    it('defaults to no requirements file, no PR description, no project id', () => {
+      const config = getConfig();
+      expect(config.requirementsFile).toBe('');
+      expect(config.prDescription).toBe(false);
+      expect(config.projectId).toBeUndefined();
+      expect(core.warning).not.toHaveBeenCalled();
+    });
+
+    it('reads requirements-file, pr-description, project-id and the repository', () => {
+      process.env.GITHUB_REPOSITORY = 'acme/shop';
+      const inputs: Record<string, string> = {
+        'requirements-file': ' .greenci/requirements.md ',
+        'pr-description': 'TRUE',
+        'project-id': ' p1 ',
+        'auto-commit': 'true',
+        'page-snapshot': 'true',
+        'fail-on-test-failure': 'true',
+        'existing-suite': 'off',
+      };
+      mockGetInput.mockImplementation((name: string) => inputs[name] ?? '');
+      const config = getConfig();
+      expect(config.requirementsFile).toBe('.greenci/requirements.md');
+      expect(config.prDescription).toBe(true);
+      expect(config.projectId).toBe('p1');
+      expect(config.repository).toBe('acme/shop');
+    });
+
+    it.each(['', 'yes'])('does not send the PR description, with a warning, for %p', (value) => {
+      const base = mockGetInput.getMockImplementation()!;
+      mockGetInput.mockImplementation((name: string, opts?: core.InputOptions) =>
+        name === 'pr-description' ? value : base(name, opts)
+      );
+      expect(getConfig().prDescription).toBe(false);
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('pr-description'));
     });
   });
 
@@ -141,6 +184,7 @@ describe('getConfig', () => {
             'page-snapshot': 'true',
             'fail-on-test-failure': 'true',
             'existing-suite': 'off',
+            'pr-description': 'false',
           }) as Record<string, string>
         )[name] ?? ''
     );
@@ -158,6 +202,7 @@ describe('getConfig', () => {
             'page-snapshot': 'true',
             'fail-on-test-failure': 'true',
             'existing-suite': 'off',
+            'pr-description': 'false',
           }) as Record<string, string>
         )[name] ?? ''
     );

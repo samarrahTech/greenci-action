@@ -25,6 +25,14 @@ export interface ActionConfig {
   journeys: string;
   /** PR runs only. Unset means 'off'. */
   existingSuite?: ExistingSuiteMode;
+  /** `requirements-file`: a path in the repo whose text is sent as product requirements. */
+  requirementsFile?: string;
+  /** `pr-description`: also send the PR title and body as requirements (untrusted text; default false). */
+  prDescription?: boolean;
+  /** `owner/repo` (GITHUB_REPOSITORY): the API attributes usage to the matching project. */
+  repository?: string;
+  /** `project-id`, when set: trace uploads, and usage attribution on the API. */
+  projectId?: string;
 }
 
 export type LLMProvider =
@@ -48,6 +56,9 @@ export interface PRContext {
   baseSha: string;
   headSha: string;
   branch: string;
+  /** From the pull_request event payload; sent only with `pr-description: true`. */
+  title?: string;
+  body?: string | null;
 }
 
 export interface ChangeContext {
@@ -57,6 +68,8 @@ export interface ChangeContext {
   modifiedFiles: ChangedFile[];
   summary: string;
   existingTests?: string[];
+  /** Labelled product requirements (see requirements.ts), at most 8,000 characters. */
+  requirements?: string;
 }
 
 export interface RouteChange {

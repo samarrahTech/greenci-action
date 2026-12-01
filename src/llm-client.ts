@@ -77,6 +77,38 @@ export function healDiff(context: ChangeContext): string | undefined {
   return `${diff.slice(0, cut)}\n… (diff truncated)`;
 }
 
+/** Where the API attributes usage (GC-252): the repository, and project-id when set. */
+function attribution(config: ActionConfig): { repository?: string; projectId?: string } {
+  return { repository: config.repository, projectId: config.projectId };
+}
+
+const loggedApiWarnings = new Set<string>();
+/** Most API warnings one run logs, across all calls. */
+export const MAX_API_WARNINGS = 5;
+
+/** Tests only: start a fresh run's warning log. */
+export function resetApiWarnings(): void {
+  loggedApiWarnings.clear();
+}
+
+/**
+ * The API's `warnings` (for example a project-id that is not on this account),
+ * each logged once per run: heal calls repeat per test and attempt.
+ */
+export function logApiWarnings(data: unknown): void {
+  const warnings = (data as { warnings?: unknown } | null)?.warnings;
+  if (!Array.isArray(warnings)) return;
+  // Filter and de-duplicate before the cap, so junk entries cannot crowd out a real one.
+  const fresh = [
+    ...new Set(warnings.filter((w): w is string => typeof w === 'string' && w.trim() !== '')),
+  ].filter((w) => !loggedApiWarnings.has(w));
+  for (const w of fresh) {
+    if (loggedApiWarnings.size >= MAX_API_WARNINGS) return;
+    loggedApiWarnings.add(w);
+    core.warning(`GreenCI API: ${w.slice(0, 500)}`);
+  }
+}
+
 /** Read an error body safely for diagnostics without throwing. */
 async function readErrorBody(response: Response): Promise<string> {
   try {
@@ -147,11 +179,13 @@ class GreenCIClient implements ILLMClient {
               components: context.components.map((c) => c.name),
               apis: context.apiEndpoints.map((e) => `${e.method} ${e.path}`),
               existingTests: context.existingTests,
+              requirements: context.requirements,
             },
             config: {
               baseUrl: config.baseUrl,
               testDir: config.testDir,
               model: config.llmModel || undefined,
+              ...attribution(config),
             },
           }),
         });
@@ -182,6 +216,7 @@ class GreenCIClient implements ILLMClient {
         tests: GeneratedTest[];
         skipped?: { reason?: string };
       };
+      logApiWarnings(data);
       if (data.tests.length === 0 && data.skipped?.reason) {
         return { tests: [], skippedReason: data.skipped.reason };
       }
@@ -220,6 +255,7 @@ class GreenCIClient implements ILLMClient {
             baseUrl: config.baseUrl,
             testDir: config.testDir,
             model: config.llmModel || undefined,
+            ...attribution(config),
           },
         }),
       });
@@ -233,6 +269,7 @@ class GreenCIClient implements ILLMClient {
       }
 
       const data = (await response.json()) as { tests: GeneratedTest[] };
+      logApiWarnings(data);
       return data.tests;
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('GreenCI bootstrap failed')) {
@@ -272,7 +309,11 @@ class GreenCIClient implements ILLMClient {
             components: request.context.components?.map((c) => c.name) ?? [],
             apiEndpoints: request.context.apiEndpoints?.map((e) => `${e.method} ${e.path}`) ?? [],
             summary: request.context.summary,
+            requirements: request.context.requirements,
           },
+          // Attribution only. No model: hosted heals keep the API's own default
+          // model, as they always have.
+          config: attribution(config),
         }),
       });
 
@@ -282,6 +323,7 @@ class GreenCIClient implements ILLMClient {
       }
 
       const data = (await response.json()) as { test: GeneratedTest; verdict?: HealVerdict };
+      logApiWarnings(data);
       return { ...data.test, verdict: data.verdict };
     } catch (error) {
       // Surface the failure to the self-healing loop; retrying the identical
