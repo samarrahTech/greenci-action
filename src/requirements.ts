@@ -1,8 +1,10 @@
 import * as core from '@actions/core';
+import * as github from '@actions/github';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fenced } from './prompts';
 import { isInsideRoot, realPathOrSelf } from './safe-paths';
+import type { PRContext } from './types';
 import { cut } from './text';
 import { parseJourneys } from './bootstrap-context';
 
@@ -15,9 +17,21 @@ import { parseJourneys } from './bootstrap-context';
  * The prompts (here and in greenci-api) tell the model which block is which.
  *
  * PR runs check out the PR, so the PR can change the requirements file, and
- * the workflow file that holds `journeys`. When it does, that source's label
- * says so and calls it unreviewed, like the PR description: otherwise a PR
- * could rewrite the rules its own tests are checked against.
+ * the workflow file that holds `journeys`; otherwise a PR could rewrite the
+ * rules its own tests are checked against. So the requirements file is read
+ * as the base commit has it (GitHub's contents API), and the PR's copy, when
+ * its text differs, is sent as a separate block labelled unreviewed, like the
+ * PR description. Comparing text, not changed paths, also covers a symlink
+ * the PR repoints and a PR too big for the changed-files list.
+ *
+ * Accepted limits:
+ * - When the base version cannot be fetched (API error, a file over 1 MB),
+ *   the checkout's copy is labelled by the PR's changed paths, as before.
+ * - `journeys` and `requirements-file` are workflow inputs. A PR that edits
+ *   any file under .github/workflows gets its journeys labelled unreviewed;
+ *   inputs set elsewhere (a reusable workflow in another repo, a composite
+ *   action) are not detected. A PR that repoints `requirements-file` still
+ *   gets that path as the base commit has it, so it cannot add text.
  */
 
 /** The API's cap on `context.requirements`, in UTF-16 units (string length). */
@@ -39,7 +53,12 @@ export interface RequirementsSource {
 }
 
 /** The requirements file's text, or undefined (with a warning) when it cannot be used. */
-export function readRequirementsFile(workDir: string, file: string): string | undefined {
+export function readRequirementsFile(
+  workDir: string,
+  file: string,
+  /** No warning for a missing file (the base commit's version is used). */
+  missingOk = false
+): string | undefined {
   const absolute = path.resolve(workDir, file);
   let fd: number | undefined;
   try {
@@ -70,6 +89,7 @@ export function readRequirementsFile(workDir: string, file: string): string | un
     return buffer.subarray(0, read).toString('utf-8');
   } catch (err) {
     const missing = (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+    if (missing && missingOk) return undefined;
     core.warning(
       missing
         ? `requirements-file ${file} was not found; running without it.`
@@ -81,7 +101,57 @@ export function readRequirementsFile(workDir: string, file: string): string | un
   }
 }
 
-/** The sources, in priority order: the file, the journeys, then the PR (when given). */
+/** The requirements file's path from the repository root, with / separators. */
+function repoPath(workDir: string, file: string): string {
+  return path.relative(workDir, path.resolve(workDir, file)).split(path.sep).join('/');
+}
+
+/**
+ * The requirements file as the base commit has it: `{ text }`, `{}` when it
+ * is not a file there (absent, a directory, a symlink that leaves the repo),
+ * or undefined when that could not be found out.
+ */
+export async function readBaseRequirementsFile(
+  token: string,
+  pr: Pick<PRContext, 'owner' | 'repo' | 'baseSha'>,
+  workDir: string,
+  file: string | undefined
+): Promise<{ text?: string } | undefined> {
+  if (!file?.trim()) return undefined;
+  const relative = repoPath(workDir, file.trim());
+  // Outside the repo: readRequirementsFile refuses it and says why.
+  if (!relative || relative.startsWith('../') || path.isAbsolute(relative)) return undefined;
+  try {
+    const { data } = await github.getOctokit(token).rest.repos.getContent({
+      owner: pr.owner,
+      repo: pr.repo,
+      path: relative,
+      ref: pr.baseSha,
+    });
+    // A symlink to a file in the repo comes back as that file.
+    if (Array.isArray(data) || data.type !== 'file') return {};
+    if (data.encoding !== 'base64') {
+      // Over 1 MB the API sends no content.
+      core.warning(
+        `requirements-file ${file} could not be read at the base commit (${data.size} bytes); labelling it by the files the pull request changes.`
+      );
+      return undefined;
+    }
+    const bytes = Buffer.from(data.content, 'base64').subarray(0, MAX_FILE_BYTES);
+    return { text: bytes.toString('utf-8') };
+  } catch (err) {
+    if ((err as { status?: number })?.status === 404) return {};
+    core.warning(
+      `requirements-file ${file} could not be read at the base commit (${err instanceof Error ? err.message : err}); labelling it by the files the pull request changes.`
+    );
+    return undefined;
+  }
+}
+
+/**
+ * The sources, in priority order: the file, the journeys, the PR's copy of
+ * the file when it differs from the base commit's, then the PR description.
+ */
 export function requirementSources(opts: {
   workDir: string;
   requirementsFile?: string;
@@ -89,20 +159,28 @@ export function requirementSources(opts: {
   pr?: { title?: string; body?: string | null };
   /** Repo paths the PR changes (all of them, not only testable ones). */
   changedFiles?: string[];
+  /** The file at the base commit (readBaseRequirementsFile); undefined when not known. */
+  base?: { text?: string };
 }): RequirementsSource[] {
   const sources: RequirementsSource[] = [];
   const changed = new Set((opts.changedFiles ?? []).map((f) => path.posix.normalize(f)));
   const file = opts.requirementsFile?.trim();
+  let prCopy: RequirementsSource | undefined;
   if (file) {
-    const text = readRequirementsFile(opts.workDir, file)?.trim();
-    const relative = path
-      .relative(opts.workDir, path.resolve(opts.workDir, file))
-      .split(path.sep)
-      .join('/');
+    const relative = repoPath(opts.workDir, file);
     // The label is the workflow author's path; keep it on one line.
-    const shown = relative.replace(/[\r\n]+/g, ' ');
-    const label = `Requirements file: ${shown}${changed.has(relative) ? CHANGED_BY_PR : ''}`;
-    if (text) sources.push({ label, text });
+    const label = `Requirements file: ${relative.replace(/[\r\n]+/g, ' ')}`;
+    if (opts.base) {
+      const baseText = opts.base.text?.trim();
+      const text = readRequirementsFile(opts.workDir, file, Boolean(baseText))?.trim();
+      if (baseText) sources.push({ label, text: baseText });
+      // Line endings aside: a Windows checkout may have turned LF into CRLF.
+      const lf = (t?: string) => t?.replace(/\r\n/g, '\n');
+      if (text && lf(text) !== lf(baseText)) prCopy = { label: label + CHANGED_BY_PR, text };
+    } else {
+      const text = readRequirementsFile(opts.workDir, file)?.trim();
+      if (text) sources.push({ label: label + (changed.has(relative) ? CHANGED_BY_PR : ''), text });
+    }
   }
   const journeys = parseJourneys(opts.journeys ?? '').join('\n');
   // Which workflow file holds the input is not known here: a change to any counts.
@@ -113,6 +191,7 @@ export function requirementSources(opts: {
       text: journeys,
     });
   }
+  if (prCopy) sources.push(prCopy);
   if (opts.pr) {
     const title = opts.pr.title?.trim() ?? '';
     const body = opts.pr.body?.trim() ?? '';

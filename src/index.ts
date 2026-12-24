@@ -15,7 +15,7 @@ import { runBootstrap } from './bootstrap-runner';
 import { resolveTestPath } from './safe-paths';
 import { removeBaseUrlOverride } from './test-runner';
 import { concludeRun } from './outcome';
-import { buildRequirements } from './requirements';
+import { buildRequirements, readBaseRequirementsFile } from './requirements';
 import type { RunReport } from './types';
 
 async function run(): Promise<void> {
@@ -153,6 +153,7 @@ async function run(): Promise<void> {
         journeys: config.journeys,
         pr: config.prDescription ? { title: prContext.title, body: prContext.body } : undefined,
         changedFiles: allFiles.map((f) => f.filename),
+        base: await readBaseRequirementsFile(token, prContext, workDir, config.requirementsFile),
       });
 
       // 4. Generate and run tests

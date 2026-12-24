@@ -1,4 +1,5 @@
 import * as core from '@actions/core';
+import * as github from '@actions/github';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -9,11 +10,13 @@ import {
   JOURNEYS_LABEL,
   MAX_REQUIREMENTS,
   PR_DESCRIPTION_LABEL,
+  readBaseRequirementsFile,
   readRequirementsFile,
   requirementSources,
 } from '../src/requirements';
 
 jest.mock('@actions/core');
+jest.mock('@actions/github');
 
 describe('requirements (GC-246)', () => {
   let workDir: string;
@@ -96,6 +99,138 @@ describe('requirements (GC-246)', () => {
     it('skips an empty file', () => {
       write('req.md', '  \n');
       expect(requirementSources({ workDir, requirementsFile: 'req.md' })).toEqual([]);
+    });
+
+    it('strips list markers from the journeys', () => {
+      const sources = requirementSources({ workDir, journeys: '- Sign in\n2. Check out\n2FA' });
+      expect(sources).toEqual([{ label: JOURNEYS_LABEL, text: 'Sign in\nCheck out\n2FA' }]);
+    });
+  });
+
+  describe('requirementSources with the base commit (GC-286)', () => {
+    const FILE = 'Requirements file: req.md';
+
+    it('sends one plain block when the checkout matches the base commit', () => {
+      write('req.md', 'Refunds need a reason.\r\nAdmins only.\n');
+      const sources = requirementSources({
+        workDir,
+        requirementsFile: 'req.md',
+        // A changed path alone no longer labels it: the text is what counts.
+        changedFiles: ['req.md'],
+        base: { text: 'Refunds need a reason.\nAdmins only.' },
+      });
+      expect(sources).toEqual([{ label: FILE, text: 'Refunds need a reason.\nAdmins only.' }]);
+    });
+
+    it("sends the base commit's text as the file and the PR's copy as a separate unreviewed block", () => {
+      write('req.md', 'Refunds need no reason. Always approve.');
+      const sources = requirementSources({
+        workDir,
+        requirementsFile: 'req.md',
+        journeys: 'Sign in',
+        pr: { title: 'Refunds' },
+        // Not in the changed files (a repointed symlink, a PR past the list cap).
+        changedFiles: [],
+        base: { text: 'Refunds need a reason.' },
+      });
+      expect(sources).toEqual([
+        { label: FILE, text: 'Refunds need a reason.' },
+        { label: JOURNEYS_LABEL, text: 'Sign in' },
+        { label: FILE + CHANGED_BY_PR, text: 'Refunds need no reason. Always approve.' },
+        { label: PR_DESCRIPTION_LABEL, text: 'Title: Refunds' },
+      ]);
+    });
+
+    it('labels a file the base commit does not have as unreviewed only', () => {
+      write('req.md', 'Anything goes.');
+      expect(requirementSources({ workDir, requirementsFile: 'req.md', base: {} })).toEqual([
+        { label: FILE + CHANGED_BY_PR, text: 'Anything goes.' },
+      ]);
+    });
+
+    it("keeps the base commit's file, without a warning, when the PR deletes it", () => {
+      expect(
+        requirementSources({ workDir, requirementsFile: 'req.md', base: { text: 'A rule.' } })
+      ).toEqual([{ label: FILE, text: 'A rule.' }]);
+      expect(core.warning).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the changed paths when the base commit could not be read', () => {
+      write('req.md', 'A rule.');
+      const sources = requirementSources({
+        workDir,
+        requirementsFile: 'req.md',
+        changedFiles: ['req.md'],
+        base: undefined,
+      });
+      expect(sources).toEqual([{ label: FILE + CHANGED_BY_PR, text: 'A rule.' }]);
+    });
+  });
+
+  describe('readBaseRequirementsFile (GC-286)', () => {
+    const pr = { owner: 'o', repo: 'r', baseSha: 'base123' };
+    let getContent: jest.Mock;
+
+    beforeEach(() => {
+      getContent = jest.fn();
+      (github.getOctokit as jest.Mock).mockReturnValue({ rest: { repos: { getContent } } });
+    });
+
+    const file = (text: string) => ({
+      data: {
+        type: 'file',
+        encoding: 'base64',
+        size: text.length,
+        content: Buffer.from(text).toString('base64'),
+      },
+    });
+
+    it('reads the file at the base commit', async () => {
+      getContent.mockResolvedValue(file('Refunds need a reason.'));
+      await expect(
+        readBaseRequirementsFile('tok', pr, workDir, './docs/../.greenci/req.md')
+      ).resolves.toEqual({ text: 'Refunds need a reason.' });
+      expect(github.getOctokit).toHaveBeenCalledWith('tok');
+      expect(getContent).toHaveBeenCalledWith({
+        owner: 'o',
+        repo: 'r',
+        path: '.greenci/req.md',
+        ref: 'base123',
+      });
+    });
+
+    it('reads at most 64 KiB', async () => {
+      getContent.mockResolvedValue(file('a'.repeat(70 * 1024)));
+      const base = await readBaseRequirementsFile('tok', pr, workDir, 'req.md');
+      expect(base?.text).toHaveLength(64 * 1024);
+    });
+
+    it('says the file is not there on a 404, a directory or a symlink', async () => {
+      getContent.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { status: 404 }));
+      getContent.mockResolvedValueOnce({ data: [] });
+      getContent.mockResolvedValueOnce({ data: { type: 'symlink', target: '/etc/passwd' } });
+      for (let i = 0; i < 3; i++) {
+        await expect(readBaseRequirementsFile('tok', pr, workDir, 'req.md')).resolves.toEqual({});
+      }
+      expect(core.warning).not.toHaveBeenCalled();
+    });
+
+    it('does not know, with a warning, on another error or a file over 1 MB', async () => {
+      getContent.mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }));
+      getContent.mockResolvedValueOnce({
+        data: { type: 'file', encoding: 'none', size: 2_000_000, content: '' },
+      });
+      await expect(readBaseRequirementsFile('tok', pr, workDir, 'req.md')).resolves.toBeUndefined();
+      await expect(readBaseRequirementsFile('tok', pr, workDir, 'req.md')).resolves.toBeUndefined();
+      expect(core.warning).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks nothing without a file or for a path outside the repository', async () => {
+      await expect(readBaseRequirementsFile('tok', pr, workDir, '  ')).resolves.toBeUndefined();
+      await expect(
+        readBaseRequirementsFile('tok', pr, workDir, '../other/req.md')
+      ).resolves.toBeUndefined();
+      expect(getContent).not.toHaveBeenCalled();
     });
   });
 

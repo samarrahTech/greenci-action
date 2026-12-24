@@ -33673,10 +33673,11 @@ const MAX_PAGES = 6;
 const MAX_HTML_PER_PAGE = 50000;
 /** Parse the multiline `journeys` input into individual journey descriptions. */
 function parseJourneys(input) {
-    return input
+    return (input
         .split('\n')
-        .map((line) => line.replace(/^\s*[-*\d.)]+\s*/, '').trim())
-        .filter(Boolean);
+        // A list marker ("- ", "* ", "1. ", "2) "), not a leading number: "2FA sign-in" keeps its 2.
+        .map((line) => line.replace(/^\s*(?:[-*]\s*|\d+[.)]\s+)/, '').trim())
+        .filter(Boolean));
 }
 /**
  * Collect the URL paths to fetch for grounding: the app root plus any
@@ -35847,6 +35848,7 @@ async function run() {
                 journeys: config.journeys,
                 pr: config.prDescription ? { title: prContext.title, body: prContext.body } : undefined,
                 changedFiles: allFiles.map((f) => f.filename),
+                base: await (0, requirements_1.readBaseRequirementsFile)(token, prContext, workDir, config.requirementsFile),
             });
             // 4. Generate and run tests
             const llmClient = (0, llm_client_1.createLLMClient)(config);
@@ -35969,6 +35971,7 @@ exports.logApiWarnings = logApiWarnings;
 const core = __importStar(__nccwpck_require__(7484));
 const anthropic_1 = __nccwpck_require__(9222);
 const openai_1 = __nccwpck_require__(8238);
+const text_1 = __nccwpck_require__(8992);
 const MIGRATION_PROMPT = `You are an expert at migrating Cypress E2E tests to Playwright.
 You will receive:
 1. The original Cypress test source code
@@ -36023,13 +36026,11 @@ function healDiff(context) {
         return undefined;
     if (diff.length <= exports.MAX_HEAL_DIFF)
         return diff;
-    let cut = diff.lastIndexOf('\n', exports.MAX_HEAL_DIFF);
-    if (cut <= 0) {
-        // One huge line: cut by length, never between the halves of a surrogate
-        // pair (the provider rejects a lone surrogate).
-        cut = /[\uD800-\uDBFF]/.test(diff[exports.MAX_HEAL_DIFF - 1]) ? exports.MAX_HEAL_DIFF - 1 : exports.MAX_HEAL_DIFF;
-    }
-    return `${diff.slice(0, cut)}\n… (diff truncated)`;
+    const lineEnd = diff.lastIndexOf('\n', exports.MAX_HEAL_DIFF);
+    // One huge line: cut by length (cut never splits a surrogate pair, which
+    // the provider rejects).
+    const head = lineEnd > 0 ? diff.slice(0, lineEnd) : (0, text_1.cut)(diff, exports.MAX_HEAL_DIFF);
+    return `${head}\n… (diff truncated)`;
 }
 /** Where the API attributes usage (GC-252): the repository, and project-id when set. */
 function attribution(config) {
@@ -38205,15 +38206,18 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.CHANGED_BY_PR = exports.PR_DESCRIPTION_LABEL = exports.JOURNEYS_LABEL = exports.MAX_REQUIREMENTS = void 0;
 exports.readRequirementsFile = readRequirementsFile;
+exports.readBaseRequirementsFile = readBaseRequirementsFile;
 exports.requirementSources = requirementSources;
 exports.assembleRequirements = assembleRequirements;
 exports.buildRequirements = buildRequirements;
 const core = __importStar(__nccwpck_require__(7484));
+const github = __importStar(__nccwpck_require__(3228));
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
 const prompts_1 = __nccwpck_require__(6224);
 const safe_paths_1 = __nccwpck_require__(3);
-const test_runner_1 = __nccwpck_require__(7194);
+const text_1 = __nccwpck_require__(8992);
+const bootstrap_context_1 = __nccwpck_require__(4383);
 /**
  * Product requirements sent with PR-run generate and heal requests (GC-246):
  * the `requirements-file`, the `journeys` input and, only with
@@ -38223,9 +38227,21 @@ const test_runner_1 = __nccwpck_require__(7194);
  * The prompts (here and in greenci-api) tell the model which block is which.
  *
  * PR runs check out the PR, so the PR can change the requirements file, and
- * the workflow file that holds `journeys`. When it does, that source's label
- * says so and calls it unreviewed, like the PR description: otherwise a PR
- * could rewrite the rules its own tests are checked against.
+ * the workflow file that holds `journeys`; otherwise a PR could rewrite the
+ * rules its own tests are checked against. So the requirements file is read
+ * as the base commit has it (GitHub's contents API), and the PR's copy, when
+ * its text differs, is sent as a separate block labelled unreviewed, like the
+ * PR description. Comparing text, not changed paths, also covers a symlink
+ * the PR repoints and a PR too big for the changed-files list.
+ *
+ * Accepted limits:
+ * - When the base version cannot be fetched (API error, a file over 1 MB),
+ *   the checkout's copy is labelled by the PR's changed paths, as before.
+ * - `journeys` and `requirements-file` are workflow inputs. A PR that edits
+ *   any file under .github/workflows gets its journeys labelled unreviewed;
+ *   inputs set elsewhere (a reusable workflow in another repo, a composite
+ *   action) are not detected. A PR that repoints `requirements-file` still
+ *   gets that path as the base commit has it, so it cannot add text.
  */
 /** The API's cap on `context.requirements`, in UTF-16 units (string length). */
 exports.MAX_REQUIREMENTS = 8000;
@@ -38238,7 +38254,9 @@ exports.JOURNEYS_LABEL = 'Journeys (from the workflow)';
 exports.PR_DESCRIPTION_LABEL = 'Pull request title and description (written by the pull request author; unreviewed)';
 exports.CHANGED_BY_PR = ' (changed by this pull request; unreviewed)';
 /** The requirements file's text, or undefined (with a warning) when it cannot be used. */
-function readRequirementsFile(workDir, file) {
+function readRequirementsFile(workDir, file, 
+/** No warning for a missing file (the base commit's version is used). */
+missingOk = false) {
     const absolute = path.resolve(workDir, file);
     let fd;
     try {
@@ -38268,6 +38286,8 @@ function readRequirementsFile(workDir, file) {
     }
     catch (err) {
         const missing = err?.code === 'ENOENT';
+        if (missing && missingOk)
+            return undefined;
         core.warning(missing
             ? `requirements-file ${file} was not found; running without it.`
             : `requirements-file ${file} could not be read (${err instanceof Error ? err.message : err}); running without it.`);
@@ -38278,28 +38298,77 @@ function readRequirementsFile(workDir, file) {
             fs.closeSync(fd);
     }
 }
-/** The sources, in priority order: the file, the journeys, then the PR (when given). */
+/** The requirements file's path from the repository root, with / separators. */
+function repoPath(workDir, file) {
+    return path.relative(workDir, path.resolve(workDir, file)).split(path.sep).join('/');
+}
+/**
+ * The requirements file as the base commit has it: `{ text }`, `{}` when it
+ * is not a file there (absent, a directory, a symlink that leaves the repo),
+ * or undefined when that could not be found out.
+ */
+async function readBaseRequirementsFile(token, pr, workDir, file) {
+    if (!file?.trim())
+        return undefined;
+    const relative = repoPath(workDir, file.trim());
+    // Outside the repo: readRequirementsFile refuses it and says why.
+    if (!relative || relative.startsWith('../') || path.isAbsolute(relative))
+        return undefined;
+    try {
+        const { data } = await github.getOctokit(token).rest.repos.getContent({
+            owner: pr.owner,
+            repo: pr.repo,
+            path: relative,
+            ref: pr.baseSha,
+        });
+        // A symlink to a file in the repo comes back as that file.
+        if (Array.isArray(data) || data.type !== 'file')
+            return {};
+        if (data.encoding !== 'base64') {
+            // Over 1 MB the API sends no content.
+            core.warning(`requirements-file ${file} could not be read at the base commit (${data.size} bytes); labelling it by the files the pull request changes.`);
+            return undefined;
+        }
+        const bytes = Buffer.from(data.content, 'base64').subarray(0, MAX_FILE_BYTES);
+        return { text: bytes.toString('utf-8') };
+    }
+    catch (err) {
+        if (err?.status === 404)
+            return {};
+        core.warning(`requirements-file ${file} could not be read at the base commit (${err instanceof Error ? err.message : err}); labelling it by the files the pull request changes.`);
+        return undefined;
+    }
+}
+/**
+ * The sources, in priority order: the file, the journeys, the PR's copy of
+ * the file when it differs from the base commit's, then the PR description.
+ */
 function requirementSources(opts) {
     const sources = [];
     const changed = new Set((opts.changedFiles ?? []).map((f) => path.posix.normalize(f)));
     const file = opts.requirementsFile?.trim();
+    let prCopy;
     if (file) {
-        const text = readRequirementsFile(opts.workDir, file)?.trim();
-        const relative = path
-            .relative(opts.workDir, path.resolve(opts.workDir, file))
-            .split(path.sep)
-            .join('/');
+        const relative = repoPath(opts.workDir, file);
         // The label is the workflow author's path; keep it on one line.
-        const shown = relative.replace(/[\r\n]+/g, ' ');
-        const label = `Requirements file: ${shown}${changed.has(relative) ? exports.CHANGED_BY_PR : ''}`;
-        if (text)
-            sources.push({ label, text });
+        const label = `Requirements file: ${relative.replace(/[\r\n]+/g, ' ')}`;
+        if (opts.base) {
+            const baseText = opts.base.text?.trim();
+            const text = readRequirementsFile(opts.workDir, file, Boolean(baseText))?.trim();
+            if (baseText)
+                sources.push({ label, text: baseText });
+            // Line endings aside: a Windows checkout may have turned LF into CRLF.
+            const lf = (t) => t?.replace(/\r\n/g, '\n');
+            if (text && lf(text) !== lf(baseText))
+                prCopy = { label: label + exports.CHANGED_BY_PR, text };
+        }
+        else {
+            const text = readRequirementsFile(opts.workDir, file)?.trim();
+            if (text)
+                sources.push({ label: label + (changed.has(relative) ? exports.CHANGED_BY_PR : ''), text });
+        }
     }
-    const journeys = (opts.journeys ?? '')
-        .split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .join('\n');
+    const journeys = (0, bootstrap_context_1.parseJourneys)(opts.journeys ?? '').join('\n');
     // Which workflow file holds the input is not known here: a change to any counts.
     const workflowChanged = [...changed].some((f) => f.startsWith('.github/workflows/'));
     if (journeys) {
@@ -38308,6 +38377,8 @@ function requirementSources(opts) {
             text: journeys,
         });
     }
+    if (prCopy)
+        sources.push(prCopy);
     if (opts.pr) {
         const title = opts.pr.title?.trim() ?? '';
         const body = opts.pr.body?.trim() ?? '';
@@ -38343,7 +38414,7 @@ function assembleRequirements(sources) {
         // The fence grows with the backticks in the text, so shrink until it fits.
         let n = room - block(label, CUT_MARK).length;
         while (n >= MIN_USEFUL) {
-            const candidate = block(label, (0, test_runner_1.cut)(text, n) + CUT_MARK);
+            const candidate = block(label, (0, text_1.cut)(text, n) + CUT_MARK);
             if (candidate.length <= room) {
                 kept = candidate;
                 break;
@@ -38353,7 +38424,7 @@ function assembleRequirements(sources) {
         if (kept) {
             blocks.push(kept);
             used += sep + kept.length;
-            shortened.push(`${label}: cut from ${text.length} to ${(0, test_runner_1.cut)(text, n).length} characters`);
+            shortened.push(`${label}: cut from ${text.length} to ${(0, text_1.cut)(text, n).length} characters`);
         }
         else {
             leftOut.push(`${label}: left out (no room left)`);
@@ -38810,10 +38881,14 @@ async function healFailedTests(failedTests, context, config, llmClient, workDir,
         // currentResult, which is what the PR reports if nothing heals.
         let healError = result.error || 'Unknown error';
         let wasHealed = false;
-        let bugSuspected = false;
+        // Healing ended before maxRetries attempts were spent (suspected app bug,
+        // app down, a write refused), so the "after N attempts" line would be wrong.
+        let stoppedEarly = false;
         for (let attempt = 1; attempt <= config.maxRetries; attempt++) {
             core.info(`🔧 Self-healing ${test.filename} (attempt ${attempt}/${config.maxRetries})`);
             attempts[attempts.length - 1] = attempt;
+            // Set while this attempt's rewrite is on disk but has no result yet.
+            let unran = false;
             try {
                 const healedTest = await llmClient.healTest({
                     test: currentTest,
@@ -38831,7 +38906,7 @@ async function healFailedTests(failedTests, context, config, llmClient, workDir,
                         reasoning: healedTest.verdict.reasoning,
                         error: currentResult.error,
                     });
-                    bugSuspected = true;
+                    stoppedEarly = true;
                     break;
                 }
                 // A heal rewrites THIS file: the API's filename echo is not trusted,
@@ -38847,9 +38922,18 @@ async function healFailedTests(failedTests, context, config, llmClient, workDir,
                     healError = `${healError}\n\nGreenCI rejected the previous fix because ${lint.reason}. Keep a real assertion about the page.`;
                     continue;
                 }
-                // Write and run the healed test
-                await (0, test_runner_1.writeTests)([healedTest], workDir, config.testDir, protect);
+                // writeTests skips a file its path checks refuse; running anyway
+                // would rerun the old file and could count its pass as this heal.
+                // The path is the same on every attempt, so stop rather than retry.
+                const written = await (0, test_runner_1.writeTests)([healedTest], workDir, config.testDir, protect);
+                if (written.length === 0) {
+                    core.warning(`🚫 ${test.filename}: the healed test could not be written — stopping heal`);
+                    stoppedEarly = true;
+                    break;
+                }
+                unran = true;
                 const [healedResult] = await (0, test_runner_1.runTests)([healedTest], config, workDir, session);
+                unran = false;
                 if (healedResult.passed) {
                     core.info(`✅ ${test.filename} healed on attempt ${attempt}`);
                     healed.push(healedTest);
@@ -38862,7 +38946,7 @@ async function healFailedTests(failedTests, context, config, llmClient, workDir,
                 if (wentDown) {
                     core.warning(`🔌 ${test.filename}: nothing answered at ${wentDown} on the rerun — stopping heal`);
                     currentResult = (0, unreachable_1.unreachableResult)(healedResult, wentDown);
-                    bugSuspected = true; // suppresses the "could not be healed after N attempts" line: N attempts were not made
+                    stoppedEarly = true;
                     break;
                 }
                 currentTest = healedTest;
@@ -38876,16 +38960,27 @@ async function healFailedTests(failedTests, context, config, llmClient, workDir,
             }
             catch (error) {
                 core.warning(`Self-healing attempt ${attempt} failed: ${error}`);
+                // Put back the version currentResult ran (see HealingOutcome.results).
+                if (unran)
+                    await putBack(currentTest, workDir, config.testDir, protect);
             }
         }
         if (!wasHealed) {
-            if (!bugSuspected && config.maxRetries > 0) {
+            if (!stoppedEarly && config.maxRetries > 0) {
                 core.warning(`❌ ${test.filename} could not be healed after ${config.maxRetries} attempts`);
             }
             results.push(currentResult);
         }
     }
     return { healed, results, attempts, suspectedBugs, authBlocked };
+}
+async function putBack(test, workDir, testDir, protect) {
+    try {
+        await (0, test_runner_1.writeTests)([{ ...test }], workDir, testDir, protect);
+    }
+    catch (err) {
+        core.warning(`Could not put back ${test.filename}: ${err instanceof Error ? err.message : err}`);
+    }
 }
 
 
@@ -39368,7 +39463,6 @@ exports.ensureAuthSession = ensureAuthSession;
 exports.looksSignedOut = looksSignedOut;
 exports.writeTests = writeTests;
 exports.readPageSnapshot = readPageSnapshot;
-exports.cut = cut;
 exports.runTests = runTests;
 exports.cleanupTests = cleanupTests;
 const core = __importStar(__nccwpck_require__(7484));
@@ -39377,6 +39471,7 @@ const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
 const safe_paths_1 = __nccwpck_require__(3);
 const test_env_1 = __nccwpck_require__(925);
+const text_1 = __nccwpck_require__(8992);
 const auth_scaffold_1 = __nccwpck_require__(7972);
 const unreachable_1 = __nccwpck_require__(5117);
 const playwright_config_1 = __nccwpck_require__(4707);
@@ -39862,7 +39957,7 @@ function lastNavigation(testSource) {
         const gotos = [...code.matchAll(/\.goto\(\s*(['"`])([^'"`$]*)\1\s*[,)]/g)];
         const target = gotos.pop()?.[2];
         if (target !== undefined) {
-            return `Last page.goto in the test before the failing line: ${cut(target, 200)} (the app may have redirected since)`;
+            return `Last page.goto in the test before the failing line: ${(0, text_1.cut)(target, 200)} (the app may have redirected since)`;
         }
         // The line that opens the failing test: nothing above it belongs to it.
         if (/\b(test|it)(\.\w+)*\s*\(/.test(code))
@@ -39939,14 +40034,14 @@ function readPageSnapshot(output, workDir, specFile) {
     // separately so a long test name cannot push the project off the header.
     const headers = entries.map((e) => {
         const label = repeated.has(e.name)
-            ? `${cut(e.name, 150)} (${cut(e.folder, 45)})`
-            : cut(e.name, 200);
+            ? `${(0, text_1.cut)(e.name, 150)} (${(0, text_1.cut)(e.folder, 45)})`
+            : (0, text_1.cut)(e.name, 200);
         return (labelled ? `# ${label}\n` : '') + (e.navigation ? `${e.navigation}\n` : '');
     });
     // Headers come out of the budget first, but every tree keeps a usable share.
     const budget = Math.max(MIN_TREE_BUDGET, Math.floor((MAX_PAGE_SNAPSHOT - headers.join('').length - 2 * (entries.length - 1)) / entries.length));
     const blocks = entries.map((e, i) => headers[i] + fitSnapshot(e.tree, budget));
-    return cut(blocks.join('\n\n'), MAX_PAGE_SNAPSHOT);
+    return (0, text_1.cut)(blocks.join('\n\n'), MAX_PAGE_SNAPSHOT);
 }
 /**
  * The spec Playwright reports is the one this run is for. Location is
@@ -39956,13 +40051,6 @@ function readPageSnapshot(output, workDir, specFile) {
 function sameSpec(workDir, location, specFile) {
     const spec = path.resolve(workDir, specFile);
     return (path.resolve(workDir, location) === spec || spec.endsWith(path.sep + path.normalize(location)));
-}
-/** Cut to at most max UTF-16 units without leaving half a surrogate pair, which JSON sends as a lone \\ud83d. */
-function cut(text, max) {
-    if (text.length <= max)
-        return text;
-    const end = /[\uD800-\uDBFF]/.test(text[max - 1]) ? max - 1 : max;
-    return text.slice(0, end);
 }
 /** "# heading" sections of error-context.md, ignoring headings inside code fences (quoted page text). */
 function headingSections(text) {
@@ -40001,7 +40089,7 @@ function headingSections(text) {
 function fitSnapshot(tree, budget) {
     const lines = tree
         .split('\n')
-        .map((l) => (l.length > MAX_SNAPSHOT_LINE ? `${cut(l, MAX_SNAPSHOT_LINE)}…` : l));
+        .map((l) => (l.length > MAX_SNAPSHOT_LINE ? `${(0, text_1.cut)(l, MAX_SNAPSHOT_LINE)}…` : l));
     if (lines.join('\n').length <= budget)
         return lines.join('\n');
     // Priority order: each dialog subtree, then main's, then every other line.
@@ -40128,6 +40216,24 @@ function cleanupTests(filePaths) {
             fs.unlinkSync(filePath);
         }
     }
+}
+
+
+/***/ }),
+
+/***/ 8992:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.cut = cut;
+/** Cut to at most max UTF-16 units without leaving half a surrogate pair, which JSON sends as a lone \\ud83d. */
+function cut(text, max) {
+    if (text.length <= max)
+        return text;
+    const end = /[\uD800-\uDBFF]/.test(text[max - 1]) ? max - 1 : max;
+    return text.slice(0, end);
 }
 
 
