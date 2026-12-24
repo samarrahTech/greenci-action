@@ -1,5 +1,4 @@
 import * as core from '@actions/core';
-import * as github from '@actions/github';
 
 jest.mock('@actions/core');
 jest.mock('@actions/github');
@@ -24,7 +23,7 @@ import { buildChangeContext } from '../src/context-builder';
 import { createLLMClient } from '../src/llm-client';
 import { generateAndRunTests, runExistingSuite } from '../src/test-generator';
 import { commitTests } from '../src/git-ops';
-import { postReport } from '../src/pr-reporter';
+import { postComment, postReport } from '../src/pr-reporter';
 import { runMigration, buildMigrationReportBody } from '../src/migrator';
 import { runConvertedSpecs } from '../src/migration-verifier';
 import { uploadTraces } from '../src/trace-uploader';
@@ -177,11 +176,7 @@ describe('index (run)', () => {
       duration: 3000,
     });
     (buildMigrationReportBody as jest.Mock).mockReturnValue('report body');
-
-    // Mock @actions/github.getOctokit for migration mode
-    (github.getOctokit as jest.Mock) = jest.fn().mockReturnValue({
-      rest: { issues: { createComment: jest.fn().mockResolvedValue({}) } },
-    });
+    (postComment as jest.Mock).mockResolvedValue('https://github.com/comment/7');
 
     await executeRun();
     expect(runMigration).toHaveBeenCalled();
@@ -192,6 +187,75 @@ describe('index (run)', () => {
       // The heal needs the same client generate uses.
       (createLLMClient as jest.Mock).mock.results[0].value
     );
+  });
+
+  describe('migrate', () => {
+    const migrated = (files: object[]) => ({
+      totalFiles: files.length,
+      converted: files.filter((f) => (f as { status: string }).status === 'converted').length,
+      needsReview: files.filter((f) => (f as { status: string }).status === 'needs-review').length,
+      failed: files.filter((f) => (f as { status: string }).status === 'failed').length,
+      files,
+      duration: 1,
+    });
+
+    beforeEach(() => {
+      (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, mode: 'migrate' });
+      (buildMigrationReportBody as jest.Mock).mockReturnValue('<!-- marker --> report body');
+      (postComment as jest.Mock).mockResolvedValue('https://github.com/comment/7');
+    });
+
+    it('commits the converted files when every one needs review', async () => {
+      (runMigration as jest.Mock).mockResolvedValue(
+        migrated([
+          { status: 'needs-review', target: 'e2e/a.spec.ts' },
+          { status: 'needs-review', target: 'e2e/b.spec.ts' },
+          { status: 'failed', target: 'e2e/c.spec.ts' },
+        ])
+      );
+      await executeRun();
+      expect(commitTests).toHaveBeenCalledWith(
+        'mock-token',
+        mockPRContext,
+        [
+          expect.stringMatching(/\/e2e\/a\.spec\.ts$/),
+          expect.stringMatching(/\/e2e\/b\.spec\.ts$/),
+        ],
+        expect.any(String)
+      );
+    });
+
+    it('posts the report through the marker-updating, size-capped comment', async () => {
+      (runMigration as jest.Mock).mockResolvedValue(
+        migrated([{ status: 'converted', target: 'e2e/a.spec.ts' }])
+      );
+      await executeRun();
+      expect(postComment).toHaveBeenCalledWith(
+        'mock-token',
+        mockPRContext,
+        '<!-- marker --> report body',
+        '<!-- greenci-migration-report -->'
+      );
+      expect(core.setOutput).toHaveBeenCalledWith('report-url', 'https://github.com/comment/7');
+    });
+
+    it('counts specs that passed their run, and failures from runs and conversion', async () => {
+      (runMigration as jest.Mock).mockResolvedValue(
+        migrated([
+          { status: 'converted', target: 'e2e/a.spec.ts', run: { outcome: 'passed' } },
+          { status: 'needs-review', target: 'e2e/b.spec.ts', run: { outcome: 'healed' } },
+          { status: 'converted', target: 'e2e/c.spec.ts', run: { outcome: 'failing' } },
+          { status: 'converted', target: 'e2e/d.spec.ts', run: { outcome: 'app-bug' } },
+          { status: 'converted', target: 'e2e/e.spec.ts', run: { outcome: 'not-run' } },
+          { status: 'converted', target: 'e2e/f.spec.ts' },
+          { status: 'failed', target: 'e2e/g.spec.ts' },
+        ])
+      );
+      await executeRun();
+      expect(core.setOutput).toHaveBeenCalledWith('tests-generated', '7');
+      expect(core.setOutput).toHaveBeenCalledWith('tests-passed', '2');
+      expect(core.setOutput).toHaveBeenCalledWith('tests-failed', '3');
+    });
   });
 
   it('should handle errors gracefully', async () => {

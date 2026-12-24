@@ -11,6 +11,14 @@ Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x rele
 
 ### Changed
 - BYO-LLM self-heal prompts now list the changed files, routes, components and API endpoints, as the hosted healer does.
+- **Migrate mode: `tests-passed` and `tests-failed` now count run results.** `tests-passed` is the number of converted specs that passed their run, first time or once healed (before, it was the number converted). `tests-failed` is the number that still fail or look like an app bug, plus the files that could not be converted (before, only the latter). A spec that was not run counts in neither. If your workflow gates on these outputs in migrate mode, check the new numbers. `tests-generated` is unchanged.
+- Migrate mode updates its PR comment on each run instead of posting a new one, and sets `report-url` to it.
+
+### Fixed
+- Migrate mode now commits the converted specs when every one of them needs review. Before, a run where no file converted cleanly committed nothing, though the comment listed the files.
+- When migrate mode heals a converted spec, the healer now gets the Cypress spec it was converted from and is told to keep checking what it checks, so a heal does not change what the test tests. Same in hosted and BYO-LLM modes.
+- A migration comment for a large suite is cut to fit GitHub's comment size limit, as the PR-run comment is, instead of failing to post.
+- A healed migrate spec is no longer listed under "Items Needing Manual Review" with notes about the converted code the heal replaced; the healed list says when the conversion had flagged it.
 
 ## v1.7.0
 

@@ -1,12 +1,12 @@
 import { MigrationReport, MigrationRun } from './types';
 
-const COMMENT_MARKER = '<!-- greenci-migration-report -->';
+export const MIGRATION_COMMENT_MARKER = '<!-- greenci-migration-report -->';
 
 export function buildMigrationReportBody(report: MigrationReport): string {
   const duration = (report.duration / 1000).toFixed(1);
   const statusEmoji = report.failed === 0 ? '✅' : '⚠️';
 
-  let body = `${COMMENT_MARKER}\n`;
+  let body = `${MIGRATION_COMMENT_MARKER}\n`;
   body += `## ${statusEmoji} GreenCI Cypress → Playwright Migration Report\n\n`;
 
   // Summary
@@ -28,7 +28,13 @@ export function buildMigrationReportBody(report: MigrationReport): string {
       const statusIcon =
         file.status === 'converted' ? '✅' : file.status === 'needs-review' ? '⚠️' : '❌';
       const confidence = `${Math.round(file.confidence * 100)}%`;
-      const notes = file.notes.length > 0 ? file.notes[0] : '-';
+      // A heal replaced the converted code, so the conversion's notes are about code that is gone.
+      const notes =
+        file.run?.outcome === 'healed'
+          ? 'Healed; see below'
+          : file.notes.length > 0
+            ? file.notes[0]
+            : '-';
       const ran = runLabel(file.run);
       body += `| \`${file.source}\` | \`${file.target}\` | ${statusIcon} ${file.status} | ${confidence} | ${ran} | ${notes} |\n`;
     }
@@ -42,7 +48,13 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   if (healed.length > 0) {
     body += `### 🔧 Converted Specs GreenCI Healed\n\n`;
     body += `These failed their first run and the self-healer fixed them. The committed file is the healed version; review it against the Cypress original:\n\n`;
-    for (const file of healed) body += `- \`${file.target}\` (${attemptsText(file.run)})\n`;
+    for (const file of healed) {
+      const flagged =
+        file.status === 'needs-review'
+          ? '; the conversion was flagged for review, and the heal replaced that code'
+          : '';
+      body += `- \`${file.target}\` (${attemptsText(file.run)}${flagged})\n`;
+    }
     body += '\n';
   }
 
@@ -81,8 +93,11 @@ export function buildMigrationReportBody(report: MigrationReport): string {
     body += '\n';
   }
 
-  // Manual review items
-  const reviewFiles = report.files.filter((f) => f.status === 'needs-review');
+  // Manual review items. A healed file is listed above instead: its notes
+  // are about the converted code the heal replaced.
+  const reviewFiles = report.files.filter(
+    (f) => f.status === 'needs-review' && f.run?.outcome !== 'healed'
+  );
   if (reviewFiles.length > 0) {
     body += `### ⚠️ Items Needing Manual Review\n\n`;
     for (const file of reviewFiles) {

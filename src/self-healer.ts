@@ -8,7 +8,12 @@ import {
   TestResult,
 } from './types';
 import { runTests, writeTests, type ProtectExisting, type SessionRenewal } from './test-runner';
-import { classifyAuthFailure, hasTestCredentials, type AuthFailureKind } from './auth-scaffold';
+import {
+  AUTH_FAILURE_REASON,
+  classifyAuthFailure,
+  hasTestCredentials,
+  type AuthFailureKind,
+} from './auth-scaffold';
 import { lintAssertions } from './assertion-lint';
 import { unreachableOrigin, unreachableResult } from './unreachable';
 
@@ -63,12 +68,7 @@ export async function healFailedTests(
     // don't spend LLM calls on them — route to the credentials instructions.
     const authKind = classifyAuthFailure(result.error, { hasCredentials: hasTestCredentials() });
     if (authKind) {
-      const why: Record<AuthFailureKind, string> = {
-        'missing-session': `🔐 ${test.filename} needs login credentials — skipping heal (see PR instructions)`,
-        'setup-not-run': `🔐 ${test.filename}: credentials are set but no session file existed when this spec ran — skipping heal`,
-        'setup-failed': `🔐 ${test.filename} blocked: the login setup ran but could not sign in — skipping heal`,
-      };
-      core.warning(why[authKind]);
+      core.warning(`🔐 ${test.filename}: ${AUTH_FAILURE_REASON[authKind]} — skipping heal`);
       authBlocked.push({ filename: test.filename, error: result.error, kind: authKind });
       results.push(result);
       continue;

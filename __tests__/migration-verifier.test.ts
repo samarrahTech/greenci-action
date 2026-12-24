@@ -138,6 +138,38 @@ describe('runConvertedSpecs', () => {
     expect(onDisk('e2e/login.spec.ts')).toBe('healed code');
   });
 
+  it("sends each spec's own Cypress original with its heal, as a requirement to keep", async () => {
+    const report = reportOf([
+      file('e2e/login.spec.ts', 'converted', 'converted login'),
+      file('e2e/cart.spec.ts', 'needs-review', 'converted cart'),
+    ]);
+    const cypress = path.join(workDir, 'cypress/e2e');
+    fs.mkdirSync(cypress, { recursive: true });
+    fs.writeFileSync(path.join(cypress, 'login.cy.ts'), "cy.contains('Welcome back')");
+    // cart.cy.ts is not on disk: its heal goes without one.
+    (runTests as jest.Mock)
+      .mockResolvedValueOnce([
+        { filename: 'login.spec.ts', passed: false, duration: 1, error: 'e1' },
+        { filename: 'cart.spec.ts', passed: false, duration: 1, error: 'e2' },
+      ])
+      .mockImplementation(async (tests: GeneratedTest[]) =>
+        tests.map((t) => ({ filename: t.filename, passed: true, duration: 1 }))
+      );
+    // A fresh object per call: the healer sets its filename.
+    (llm.healTest as jest.Mock).mockImplementation(async () => heal('healed'));
+
+    await runConvertedSpecs(report, config, workDir, llm);
+
+    const calls = (llm.healTest as jest.Mock).mock.calls.map((c) => c[0]);
+    expect(calls.map((r) => r.test.filename)).toEqual(['login.spec.ts', 'cart.spec.ts']);
+    expect(calls[0].context.requirements).toMatch(
+      /^### Cypress original of this spec \(cypress\/e2e\/login\.cy\.ts\).*keep checking what it checks/
+    );
+    expect(calls[0].context.requirements).toContain("cy.contains('Welcome back')");
+    expect(calls[1].context.requirements).toBeUndefined();
+    expect(report.files.map((f) => f.run?.outcome)).toEqual(['healed', 'healed']);
+  });
+
   it('flags a suspected app bug and does not heal it', async () => {
     const report = reportOf([file('e2e/cart.spec.ts', 'converted', 'converted code')]);
     (runTests as jest.Mock).mockResolvedValueOnce([
@@ -246,7 +278,9 @@ describe('runConvertedSpecs', () => {
 
     expect(llm.healTest).not.toHaveBeenCalled();
     expect(report.files[0].run?.outcome).toBe('failing');
-    expect(report.files[0].run?.error).toMatch(/^Needs a signed-in session: set TEST_USER_EMAIL/);
+    expect(report.files[0].run?.error).toMatch(
+      /^Needs a signed-in session, and TEST_USER_EMAIL \/ TEST_USER_PASSWORD are not set\. Set them/
+    );
     expect(report.files[0].run?.error).toContain('ENOENT');
   });
 

@@ -169,6 +169,26 @@ describe('buildMigrationReportBody', () => {
     expect(notRun).toContain('Nothing answered at http://x');
   });
 
+  it('lists a healed needs-review spec as healed, without its pre-heal notes', () => {
+    const [, , form] = baseReport.files;
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [
+        { ...form, run: { outcome: 'healed', attempts: 1 } },
+        { ...form, target: 'e2e/other.spec.ts', run: { outcome: 'failing' } },
+      ],
+    });
+    const row = body.split('\n').find((l) => l.includes('| `e2e/form.spec.ts` |'));
+    expect(row).toContain('| Healed; see below |');
+    expect(body).toContain(
+      '- `e2e/form.spec.ts` (1 attempt; the conversion was flagged for review, and the heal replaced that code)'
+    );
+    const review = body.slice(body.indexOf('### ⚠️ Items Needing Manual Review'));
+    expect(review).not.toContain('e2e/form.spec.ts');
+    // An unhealed needs-review spec is still listed, with its notes.
+    expect(review).toContain('- **`e2e/other.spec.ts`**\n  - TODO: custom command');
+  });
+
   it('shows no run sections when nothing ran', () => {
     const body = buildMigrationReportBody(baseReport);
     expect(body).toContain('| — |');

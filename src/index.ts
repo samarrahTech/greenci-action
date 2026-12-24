@@ -6,8 +6,9 @@ import { buildChangeContext } from './context-builder';
 import { createLLMClient } from './llm-client';
 import { generateAndRunTests, runExistingSuite, type RunState } from './test-generator';
 import { commitTests } from './git-ops';
-import { postReport } from './pr-reporter';
+import { postComment, postReport } from './pr-reporter';
 import { runMigration, buildMigrationReportBody } from './migrator';
+import { MIGRATION_COMMENT_MARKER } from './migration-reporter';
 import { runConvertedSpecs } from './migration-verifier';
 import { uploadTraces } from './trace-uploader';
 import { uploadResults } from './results-uploader';
@@ -16,7 +17,7 @@ import { resolveTestPath } from './safe-paths';
 import { removeBaseUrlOverride } from './test-runner';
 import { concludeRun } from './outcome';
 import { buildRequirements } from './requirements';
-import type { RunReport } from './types';
+import type { MigrationRun, RunReport } from './types';
 
 async function run(): Promise<void> {
   try {
@@ -70,34 +71,40 @@ async function run(): Promise<void> {
         );
       }
 
-      // Commit converted tests if auto-commit is on
-      if (config.autoCommit && token && report.converted > 0 && prContext) {
+      // Commit converted tests if auto-commit is on: every converted file,
+      // needs-review ones included.
+      const convertedPaths = report.files
+        .filter((f) => f.status !== 'failed')
+        .map((f) => `${workDir}/${f.target}`);
+      if (config.autoCommit && token && convertedPaths.length > 0 && prContext) {
         core.info('📝 Committing converted tests...');
-        const convertedPaths = report.files
-          .filter((f) => f.status !== 'failed')
-          .map((f) => `${workDir}/${f.target}`);
         await commitTests(token, prContext, convertedPaths, workDir);
       }
 
-      // Post migration report as PR comment
+      // Post the migration report as a PR comment, or update the last run's.
       if (token && prContext) {
-        const reportBody = buildMigrationReportBody(report);
-        const github = await import('@actions/github');
-        const octokit = github.getOctokit(token);
-        await octokit.rest.issues.createComment({
-          owner: prContext.owner,
-          repo: prContext.repo,
-          issue_number: prContext.prNumber,
-          body: reportBody,
-        });
+        const reportUrl = await postComment(
+          token,
+          prContext,
+          buildMigrationReportBody(report),
+          MIGRATION_COMMENT_MARKER
+        );
+        core.setOutput('report-url', reportUrl);
       }
 
+      // Passed: specs that passed their run, first time or once healed.
+      // Failed: specs that still fail, plus files that could not be converted.
+      const ran = (...o: MigrationRun['outcome'][]) =>
+        report.files.filter((f) => f.run && o.includes(f.run.outcome)).length;
+      const passed = ran('passed', 'healed');
+      const failed = ran('failing', 'app-bug') + report.failed;
       core.setOutput('tests-generated', String(report.totalFiles));
-      core.setOutput('tests-passed', String(report.converted));
-      core.setOutput('tests-failed', String(report.failed));
+      core.setOutput('tests-passed', String(passed));
+      core.setOutput('tests-failed', String(failed));
 
       core.info(
-        `🌱 GreenCI migration complete: ${report.converted}/${report.totalFiles} files converted`
+        `🌱 GreenCI migration complete: ${convertedPaths.length}/${report.totalFiles} files converted, ` +
+          `${passed} passed their run`
       );
       return;
     }

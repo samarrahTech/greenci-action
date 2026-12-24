@@ -11,8 +11,21 @@ export async function postReport(
   prContext: PRContext,
   report: RunReport
 ): Promise<string> {
+  return postComment(token, prContext, buildReportBody(report), COMMENT_MARKER);
+}
+
+/**
+ * Post a report comment cut to fit GitHub's limit, or update the one an
+ * earlier run posted (found by its marker). Returns the comment's URL.
+ */
+export async function postComment(
+  token: string,
+  prContext: PRContext,
+  report: string,
+  marker: string
+): Promise<string> {
   const octokit = github.getOctokit(token);
-  const body = fitComment(buildReportBody(report));
+  const body = fitComment(report);
 
   // Check for existing GreenCI comment to update
   const { data: comments } = await octokit.rest.issues.listComments({
@@ -21,7 +34,7 @@ export async function postReport(
     issue_number: prContext.prNumber,
   });
 
-  const existingComment = comments.find((c) => c.body?.includes(COMMENT_MARKER));
+  const existingComment = comments.find((c) => c.body?.includes(marker));
 
   if (existingComment) {
     const { data } = await octokit.rest.issues.updateComment({
