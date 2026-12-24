@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fenced } from './prompts';
 import { isInsideRoot, realPathOrSelf } from './safe-paths';
-import { cut } from './test-runner';
+import { cut } from './text';
+import { parseJourneys } from './bootstrap-context';
 
 /**
  * Product requirements sent with PR-run generate and heal requests (GC-246):
@@ -103,11 +104,7 @@ export function requirementSources(opts: {
     const label = `Requirements file: ${shown}${changed.has(relative) ? CHANGED_BY_PR : ''}`;
     if (text) sources.push({ label, text });
   }
-  const journeys = (opts.journeys ?? '')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .join('\n');
+  const journeys = parseJourneys(opts.journeys ?? '').join('\n');
   // Which workflow file holds the input is not known here: a change to any counts.
   const workflowChanged = [...changed].some((f) => f.startsWith('.github/workflows/'));
   if (journeys) {

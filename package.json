@@ -9,10 +9,10 @@
   "scripts": {
     "build": "ncc build src/index.ts -o dist --source-map --license licenses.txt --transpile-only",
     "test": "jest --coverage",
-    "lint": "eslint src/ __tests__/",
+    "lint": "eslint src/ __tests__/ azure-devops/index.ts",
     "typecheck": "tsc --noEmit",
-    "format": "prettier --write 'src/**/*.ts' '__tests__/**/*.ts'",
-    "format:check": "prettier --check 'src/**/*.ts' '__tests__/**/*.ts'",
+    "format": "prettier --write 'src/**/*.ts' '__tests__/**/*.ts' azure-devops/index.ts eslint.config.mjs",
+    "format:check": "prettier --check 'src/**/*.ts' '__tests__/**/*.ts' azure-devops/index.ts eslint.config.mjs",
     "prepare": "husky"
   },
   "keywords": [

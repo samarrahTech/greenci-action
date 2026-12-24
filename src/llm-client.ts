@@ -10,6 +10,7 @@ import {
 } from './types';
 import { AnthropicClient } from './providers/anthropic';
 import { OpenAIClient } from './providers/openai';
+import { cut } from './text';
 
 const MIGRATION_PROMPT = `You are an expert at migrating Cypress E2E tests to Playwright.
 You will receive:
@@ -68,13 +69,11 @@ export function healDiff(context: ChangeContext): string | undefined {
     .join('\n');
   if (!diff) return undefined;
   if (diff.length <= MAX_HEAL_DIFF) return diff;
-  let cut = diff.lastIndexOf('\n', MAX_HEAL_DIFF);
-  if (cut <= 0) {
-    // One huge line: cut by length, never between the halves of a surrogate
-    // pair (the provider rejects a lone surrogate).
-    cut = /[\uD800-\uDBFF]/.test(diff[MAX_HEAL_DIFF - 1]) ? MAX_HEAL_DIFF - 1 : MAX_HEAL_DIFF;
-  }
-  return `${diff.slice(0, cut)}\n… (diff truncated)`;
+  const lineEnd = diff.lastIndexOf('\n', MAX_HEAL_DIFF);
+  // One huge line: cut by length (cut never splits a surrogate pair, which
+  // the provider rejects).
+  const head = lineEnd > 0 ? diff.slice(0, lineEnd) : cut(diff, MAX_HEAL_DIFF);
+  return `${head}\n… (diff truncated)`;
 }
 
 /** Where the API attributes usage (GC-252): the repository, and project-id when set. */

@@ -403,7 +403,7 @@ The GreenCI API uses the payloads above to generate or fix tests and does not wr
 - **Heal records** (hosted mode): the failing test's filename, the first 500 characters of its error, and the verdict with up to 500 characters of reasoning. Later heals made with the same API key read them, so the model can see earlier attempts.
 - **Trace archives** (when `project-id` is set): each archive's expiry is fixed at upload from your plan at that time (30, 60, 90 or 365 days), and a daily job deletes expired archives.
 
-Run results and heal records do not expire. You can delete a run result from the dashboard; otherwise both are kept until you delete your account, which deletes them, including records made with API keys you have revoked. Verdict reasoning can quote your test code or text from the page under test. GreenCI does not train models on your code.
+Run results and heal records do not expire. They are kept until you delete your account, which deletes them, including records made with API keys you have revoked, or until you ask us to delete them (email privacy@greenci.ai). Verdict reasoning can quote your test code or text from the page under test. GreenCI does not train models on your code.
 
 If your code may not leave your own infrastructure, GreenCI is not a fit: hosted mode sends it to the GreenCI API and its LLM provider, and BYO-LLM mode sends it to the LLM provider you choose.
 

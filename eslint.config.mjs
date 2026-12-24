@@ -8,7 +8,7 @@ import tseslint from 'typescript-eslint';
 
 export default defineConfig(
   // Bundled and compiled output, for `npx eslint .` and editor integrations.
-  // `npm run lint` itself only covers src/ and __tests__/.
+  // `npm run lint` itself covers src/, __tests__/ and azure-devops/index.ts.
   { ignores: ['dist/', 'coverage/', 'azure-devops/dist/', 'azure-devops/out/'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,

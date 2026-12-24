@@ -27,6 +27,14 @@ describe('parseJourneys', () => {
       'Search for dental hygienist jobs',
     ]);
   });
+
+  it('keeps a leading number that is not a list marker', () => {
+    expect(parseJourneys('2FA sign-in with a code\n1.5x faster checkout\n3) Log out')).toEqual([
+      '2FA sign-in with a code',
+      '1.5x faster checkout',
+      'Log out',
+    ]);
+  });
 });
 
 describe('collectPaths', () => {

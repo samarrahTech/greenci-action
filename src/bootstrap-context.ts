@@ -14,7 +14,8 @@ const MAX_HTML_PER_PAGE = 50_000;
 export function parseJourneys(input: string): string[] {
   return input
     .split('\n')
-    .map((line) => line.replace(/^\s*[-*\d.)]+\s*/, '').trim())
+    // A list marker ("- ", "* ", "1. ", "2) "), not a leading number: "2FA sign-in" keeps its 2.
+    .map((line) => line.replace(/^\s*(?:[-*]\s*|\d+[.)]\s+)/, '').trim())
     .filter(Boolean);
 }
 
