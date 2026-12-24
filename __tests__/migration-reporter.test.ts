@@ -181,12 +181,44 @@ describe('buildMigrationReportBody', () => {
     const row = body.split('\n').find((l) => l.includes('| `e2e/form.spec.ts` |'));
     expect(row).toContain('| Healed; see below |');
     expect(body).toContain(
-      '- `e2e/form.spec.ts` (1 attempt; the conversion was flagged for review, and the heal replaced that code)'
+      '- `e2e/form.spec.ts` (1 attempt; the conversion was flagged for review, and the healed code has no TODO or Cypress call left)'
     );
     const review = body.slice(body.indexOf('### ⚠️ Items Needing Manual Review'));
     expect(review).not.toContain('e2e/form.spec.ts');
     // An unhealed needs-review spec is still listed, with its notes.
     expect(review).toContain('- **`e2e/other.spec.ts`**\n  - TODO: custom command');
+  });
+
+  it('keeps the review notes of a healed spec that still has a TODO', () => {
+    const [, , form] = baseReport.files;
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [
+        {
+          ...form,
+          code: "// TODO: Replace with appropriate waitForResponse\nawait page.goto('/')",
+          run: { outcome: 'healed', attempts: 1 },
+        },
+        {
+          ...form,
+          target: 'e2e/cy.spec.ts',
+          code: "cy.intercept('/api')",
+          run: { outcome: 'healed', attempts: 1 },
+        },
+      ],
+    });
+    for (const target of ['e2e/form.spec.ts', 'e2e/cy.spec.ts']) {
+      const row = body.split('\n').find((l) => l.includes(`| \`${target}\` |`));
+      expect(row).toContain('| TODO: custom command |');
+      expect(body).toContain(
+        `- \`${target}\` (1 attempt; still needs the manual review listed below)`
+      );
+    }
+    const review = body.slice(body.indexOf('### ⚠️ Items Needing Manual Review'));
+    expect(review).toContain(
+      '- **`e2e/form.spec.ts`**\n  - TODO: custom command\n  - Check selectors'
+    );
+    expect(review).toContain('- **`e2e/cy.spec.ts`**');
   });
 
   it('shows no run sections when nothing ran', () => {
