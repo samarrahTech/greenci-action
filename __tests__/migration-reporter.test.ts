@@ -205,9 +205,15 @@ describe('buildMigrationReportBody', () => {
           code: "cy.intercept('/api')",
           run: { outcome: 'healed', attempts: 1 },
         },
+        {
+          ...form,
+          target: 'e2e/env.spec.ts',
+          code: "test.skip('later', async () => { Cypress.env('USER') })",
+          run: { outcome: 'healed', attempts: 1 },
+        },
       ],
     });
-    for (const target of ['e2e/form.spec.ts', 'e2e/cy.spec.ts']) {
+    for (const target of ['e2e/form.spec.ts', 'e2e/cy.spec.ts', 'e2e/env.spec.ts']) {
       const row = body.split('\n').find((l) => l.includes(`| \`${target}\` |`));
       expect(row).toContain('| TODO: custom command |');
       expect(body).toContain(

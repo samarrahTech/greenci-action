@@ -1,4 +1,5 @@
 import { MigrationReport, MigrationResult, MigrationRun } from './types';
+import { leftovers } from './playwright-converter';
 
 export const MIGRATION_COMMENT_MARKER = '<!-- greenci-migration-report -->';
 
@@ -133,11 +134,11 @@ export function buildMigrationReportBody(report: MigrationReport): string {
 }
 
 /**
- * A healed spec whose code no longer has what conversion flags: a TODO or a
- * cy.* call. A heal fixes the failing step, which often leaves the rest.
+ * A healed spec whose code no longer has what conversion flags (see
+ * leftovers). A heal fixes the failing step, which often leaves the rest.
  */
 function clearedByHeal(file: MigrationResult): boolean {
-  return file.run?.outcome === 'healed' && !/\bTODO\b|\bcy\./.test(file.code);
+  return file.run?.outcome === 'healed' && leftovers(file.code).notes.length === 0;
 }
 
 function runLabel(run: MigrationRun | undefined): string {
