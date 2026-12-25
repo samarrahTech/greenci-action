@@ -15,7 +15,6 @@ Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x rele
 - Migrate mode updates its PR comment on each run instead of posting a new one, and sets `report-url` to it.
 
 ### Fixed
-- Migrate mode now commits the converted specs when every one of them needs review. Before, a run where no file converted cleanly committed nothing, though the comment listed the files.
 - When migrate mode heals a converted spec, the healer now gets the Cypress spec it was converted from and is told to keep checking what it checks, so a heal does not change what the test tests. Same in hosted and BYO-LLM modes.
 - A migration comment for a large suite is cut to fit GitHub's comment size limit, as the PR-run comment is, instead of failing to post.
 - A healed migrate spec whose healed code has no TODO or Cypress call left is no longer listed under "Items Needing Manual Review" with notes about the code the heal replaced. One that still has them stays listed, and the healed list says so.

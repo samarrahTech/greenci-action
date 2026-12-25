@@ -35781,13 +35781,12 @@ async function run() {
             catch {
                 core.info('ℹ️ No PR context — skipping commit and PR comment (migration results are in the output)');
             }
-            // Commit converted tests if auto-commit is on: every converted file,
-            // needs-review ones included.
-            const convertedPaths = report.files
-                .filter((f) => f.status !== 'failed')
-                .map((f) => `${workDir}/${f.target}`);
-            if (config.autoCommit && token && convertedPaths.length > 0 && prContext) {
+            // Commit converted tests if auto-commit is on
+            if (config.autoCommit && token && report.converted > 0 && prContext) {
                 core.info('📝 Committing converted tests...');
+                const convertedPaths = report.files
+                    .filter((f) => f.status !== 'failed')
+                    .map((f) => `${workDir}/${f.target}`);
                 await (0, git_ops_1.commitTests)(token, prContext, convertedPaths, workDir);
             }
             // Post the migration report as a PR comment, or update the last run's.
@@ -35803,7 +35802,7 @@ async function run() {
             core.setOutput('tests-generated', String(report.totalFiles));
             core.setOutput('tests-passed', String(passed));
             core.setOutput('tests-failed', String(failed));
-            core.info(`🌱 GreenCI migration complete: ${convertedPaths.length}/${report.totalFiles} files converted, ` +
+            core.info(`🌱 GreenCI migration complete: ${report.totalFiles - report.failed}/${report.totalFiles} files converted, ` +
                 `${passed} passed their run`);
             return;
         }

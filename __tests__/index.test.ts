@@ -205,26 +205,6 @@ describe('index (run)', () => {
       (postComment as jest.Mock).mockResolvedValue('https://github.com/comment/7');
     });
 
-    it('commits the converted files when every one needs review', async () => {
-      (runMigration as jest.Mock).mockResolvedValue(
-        migrated([
-          { status: 'needs-review', target: 'e2e/a.spec.ts' },
-          { status: 'needs-review', target: 'e2e/b.spec.ts' },
-          { status: 'failed', target: 'e2e/c.spec.ts' },
-        ])
-      );
-      await executeRun();
-      expect(commitTests).toHaveBeenCalledWith(
-        'mock-token',
-        mockPRContext,
-        [
-          expect.stringMatching(/\/e2e\/a\.spec\.ts$/),
-          expect.stringMatching(/\/e2e\/b\.spec\.ts$/),
-        ],
-        expect.any(String)
-      );
-    });
-
     it('posts the report through the marker-updating, size-capped comment', async () => {
       (runMigration as jest.Mock).mockResolvedValue(
         migrated([{ status: 'converted', target: 'e2e/a.spec.ts' }])

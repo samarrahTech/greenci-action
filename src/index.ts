@@ -71,13 +71,12 @@ async function run(): Promise<void> {
         );
       }
 
-      // Commit converted tests if auto-commit is on: every converted file,
-      // needs-review ones included.
-      const convertedPaths = report.files
-        .filter((f) => f.status !== 'failed')
-        .map((f) => `${workDir}/${f.target}`);
-      if (config.autoCommit && token && convertedPaths.length > 0 && prContext) {
+      // Commit converted tests if auto-commit is on
+      if (config.autoCommit && token && report.converted > 0 && prContext) {
         core.info('📝 Committing converted tests...');
+        const convertedPaths = report.files
+          .filter((f) => f.status !== 'failed')
+          .map((f) => `${workDir}/${f.target}`);
         await commitTests(token, prContext, convertedPaths, workDir);
       }
 
@@ -103,7 +102,7 @@ async function run(): Promise<void> {
       core.setOutput('tests-failed', String(failed));
 
       core.info(
-        `🌱 GreenCI migration complete: ${convertedPaths.length}/${report.totalFiles} files converted, ` +
+        `🌱 GreenCI migration complete: ${report.totalFiles - report.failed}/${report.totalFiles} files converted, ` +
           `${passed} passed their run`
       );
       return;
