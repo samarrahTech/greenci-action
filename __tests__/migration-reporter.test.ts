@@ -243,4 +243,24 @@ describe('buildMigrationReportBody', () => {
     });
     expect(body).toContain('  ````\n  line one\n  ```\n  line three\n  ````\n');
   });
+
+  it('lists existing files it left alone, and says nothing about them otherwise', () => {
+    expect(buildMigrationReportBody(baseReport)).not.toContain('Left Alone');
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [
+        {
+          source: 'cypress/login.cy.ts',
+          target: 'e2e/login.spec.ts',
+          code: '',
+          status: 'skipped',
+          notes: ['Target file already exists; left as it is'],
+          confidence: 0,
+        },
+      ],
+    });
+    expect(body).toContain('| Skipped | ⏭️ 1 |');
+    expect(body).toContain('⏭️ skipped | — |');
+    expect(body).toContain('- `e2e/login.spec.ts` (from `cypress/login.cy.ts`)');
+  });
 });

@@ -5,6 +5,37 @@ import * as path from 'path';
 import { PRContext } from './types';
 import { gitBlobSha } from './dev-dependency';
 
+/** The whole message of every commit commitTests makes. */
+const TEST_COMMIT_MESSAGE = '🤖 GreenCI: Add AI-generated E2E tests';
+
+/**
+ * True when the last commit that touched the file on the pull request's branch
+ * is one of commitTests': GreenCI wrote it and nobody has changed it since.
+ * False for a file somebody else wrote or edited, one that git does not have,
+ * and whenever the API cannot say, because the caller replaces the file on true.
+ */
+export async function lastWrittenByGreenCI(
+  token: string,
+  prContext: PRContext,
+  filePath: string
+): Promise<boolean> {
+  try {
+    const { data } = await github.getOctokit(token).rest.repos.listCommits({
+      owner: prContext.owner,
+      repo: prContext.repo,
+      sha: prContext.headSha,
+      path: filePath.split(path.sep).join('/'),
+      per_page: 1,
+    });
+    return data[0]?.commit.message === TEST_COMMIT_MESSAGE;
+  } catch (err) {
+    core.warning(
+      `Could not check who last changed ${filePath} (${err instanceof Error ? err.message : err})`
+    );
+    return false;
+  }
+}
+
 export async function commitTests(
   token: string,
   prContext: PRContext,
@@ -75,7 +106,7 @@ export async function commitTests(
   const { data: newCommit } = await octokit.rest.git.createCommit({
     owner: prContext.owner,
     repo: prContext.repo,
-    message: '🤖 GreenCI: Add AI-generated E2E tests',
+    message: TEST_COMMIT_MESSAGE,
     tree: tree.sha,
     parents: [ref.object.sha],
   });

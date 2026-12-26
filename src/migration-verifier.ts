@@ -23,6 +23,7 @@ import { healFailedTests, type HealingOutcome } from './self-healer';
 import { AUTH_FAILURE_REASON, type AuthFailureKind } from './auth-scaffold';
 import { emptyChangeContext } from './context-builder';
 import { assembleRequirements } from './requirements';
+import { hasConvertedSpec } from './migration-reporter';
 
 const MAX_RUN_ERROR = 1_000;
 
@@ -41,7 +42,7 @@ export async function runConvertedSpecs(
   workDir: string,
   llmClient: ILLMClient
 ): Promise<void> {
-  const files = report.files.filter((f) => f.status !== 'failed');
+  const files = report.files.filter(hasConvertedSpec);
   if (files.length === 0) return;
 
   try {

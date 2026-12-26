@@ -1,5 +1,5 @@
 import * as github from '@actions/github';
-import { commitTests } from '../src/git-ops';
+import { commitTests, lastWrittenByGreenCI } from '../src/git-ops';
 import { PRContext } from '../src/types';
 
 jest.mock('@actions/core');
@@ -27,6 +27,7 @@ const mockOctokit = {
       createCommit: jest.fn(),
       updateRef: jest.fn(),
     },
+    repos: { listCommits: jest.fn() },
   },
 };
 
@@ -87,5 +88,48 @@ describe('commitTests', () => {
     );
     expect(result).toHaveLength(2);
     expect(mockOctokit.rest.git.createBlob).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('lastWrittenByGreenCI', () => {
+  const { listCommits } = mockOctokit.rest.repos;
+  const lastCommit = (message: string) =>
+    listCommits.mockResolvedValue({ data: [{ commit: { message } }] });
+  const ask = () => lastWrittenByGreenCI('token', prContext, 'e2e/a.spec.ts');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (github.getOctokit as jest.Mock).mockReturnValue(mockOctokit);
+  });
+
+  it('is true for a file whose last commit is the one commitTests makes', async () => {
+    mockExistsSync.mockReturnValue(true);
+    mockOctokit.rest.git.getRef.mockResolvedValue({ data: { object: { sha: 'r' } } });
+    mockOctokit.rest.git.getCommit.mockResolvedValue({ data: { tree: { sha: 't' } } });
+    mockOctokit.rest.git.createBlob.mockResolvedValue({ data: { sha: 'b' } });
+    mockOctokit.rest.git.createTree.mockResolvedValue({ data: { sha: 't2' } });
+    mockOctokit.rest.git.createCommit.mockResolvedValue({ data: { sha: 'c' } });
+    await commitTests('token', prContext, ['/work/e2e/a.spec.ts'], '/work');
+    lastCommit(mockOctokit.rest.git.createCommit.mock.calls[0][0].message);
+
+    expect(await ask()).toBe(true);
+    expect(listCommits).toHaveBeenCalledWith({
+      owner: 'test-owner',
+      repo: 'test-repo',
+      sha: 'head-sha',
+      path: 'e2e/a.spec.ts',
+      per_page: 1,
+    });
+  });
+
+  it('is false for a later edit, a squash merge, an unknown file and an API error', async () => {
+    lastCommit('Fix the login test');
+    expect(await ask()).toBe(false);
+    lastCommit('🤖 GreenCI: Add AI-generated E2E tests (#12)');
+    expect(await ask()).toBe(false);
+    listCommits.mockResolvedValue({ data: [] });
+    expect(await ask()).toBe(false);
+    listCommits.mockRejectedValue(new Error('403'));
+    expect(await ask()).toBe(false);
   });
 });

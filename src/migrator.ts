@@ -6,10 +6,16 @@ import { scanCypressDirectory, parseCypressFile } from './cypress-parser';
 import { convertCypressToPlaywright } from './playwright-converter';
 import { buildMigrationReportBody } from './migration-reporter';
 
+/**
+ * `mayReplace` is asked about each target file that already exists, by its path
+ * from `workDir`. On false the file stays as it is and its Cypress test is
+ * reported as skipped (GC-354).
+ */
 export async function runMigration(
   config: ActionConfig,
   llmClient: ILLMClient,
-  workDir: string
+  workDir: string,
+  mayReplace: (target: string) => Promise<boolean>
 ): Promise<MigrationReport> {
   const startTime = Date.now();
   const cypressDir = path.resolve(workDir, config.cypressDir);
@@ -39,12 +45,24 @@ export async function runMigration(
 
   for (const filePath of cypressFiles) {
     core.info(`🔄 Converting: ${path.relative(workDir, filePath)}`);
-    const result = await convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir);
+    const result = await convertFile(
+      filePath,
+      cypressDir,
+      targetDir,
+      config,
+      llmClient,
+      workDir,
+      mayReplace
+    );
     results.push(result);
 
     const icon =
       result.status === 'converted' ? '✅' : result.status === 'needs-review' ? '⚠️' : '❌';
-    core.info(`  ${icon} ${result.status} (confidence: ${Math.round(result.confidence * 100)}%)`);
+    core.info(
+      result.status === 'skipped'
+        ? `  ⏭️ skipped: ${result.target} already exists and GreenCI did not write it`
+        : `  ${icon} ${result.status} (confidence: ${Math.round(result.confidence * 100)}%)`
+    );
   }
 
   const report: MigrationReport = {
@@ -61,6 +79,7 @@ export async function runMigration(
   core.info(`  Converted: ${report.converted}`);
   core.info(`  Needs Review: ${report.needsReview}`);
   core.info(`  Failed: ${report.failed}`);
+  core.info(`  Skipped: ${results.filter((r) => r.status === 'skipped').length}`);
 
   return report;
 }
@@ -71,7 +90,8 @@ async function convertFile(
   targetDir: string,
   config: ActionConfig,
   llmClient: ILLMClient,
-  workDir: string
+  workDir: string,
+  mayReplace: (target: string) => Promise<boolean>
 ): Promise<MigrationResult> {
   const relativePath = path.relative(cypressDir, filePath);
   // Convert filename: *.cy.ts → *.spec.ts
@@ -83,6 +103,17 @@ async function convertFile(
   const target = path.relative(workDir, targetPath);
 
   try {
+    if (fs.existsSync(targetPath) && !(await mayReplace(target))) {
+      return {
+        source,
+        target,
+        code: '',
+        status: 'skipped',
+        notes: ['Target file already exists; left as it is'],
+        confidence: 0,
+      };
+    }
+
     const fileInfo = parseCypressFile(filePath);
 
     // Step 1: Static conversion

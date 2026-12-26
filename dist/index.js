@@ -35483,6 +35483,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.lastWrittenByGreenCI = lastWrittenByGreenCI;
 exports.commitTests = commitTests;
 exports.unchangedOnDefaultBranch = unchangedOnDefaultBranch;
 exports.createBootstrapPR = createBootstrapPR;
@@ -35491,6 +35492,30 @@ const github = __importStar(__nccwpck_require__(3228));
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
 const dev_dependency_1 = __nccwpck_require__(5679);
+/** The whole message of every commit commitTests makes. */
+const TEST_COMMIT_MESSAGE = '🤖 GreenCI: Add AI-generated E2E tests';
+/**
+ * True when the last commit that touched the file on the pull request's branch
+ * is one of commitTests': GreenCI wrote it and nobody has changed it since.
+ * False for a file somebody else wrote or edited, one that git does not have,
+ * and whenever the API cannot say, because the caller replaces the file on true.
+ */
+async function lastWrittenByGreenCI(token, prContext, filePath) {
+    try {
+        const { data } = await github.getOctokit(token).rest.repos.listCommits({
+            owner: prContext.owner,
+            repo: prContext.repo,
+            sha: prContext.headSha,
+            path: filePath.split(path.sep).join('/'),
+            per_page: 1,
+        });
+        return data[0]?.commit.message === TEST_COMMIT_MESSAGE;
+    }
+    catch (err) {
+        core.warning(`Could not check who last changed ${filePath} (${err instanceof Error ? err.message : err})`);
+        return false;
+    }
+}
 async function commitTests(token, prContext, testFiles, workDir) {
     if (testFiles.length === 0) {
         core.info('No test files to commit');
@@ -35545,7 +35570,7 @@ async function commitTests(token, prContext, testFiles, workDir) {
     const { data: newCommit } = await octokit.rest.git.createCommit({
         owner: prContext.owner,
         repo: prContext.repo,
-        message: '🤖 GreenCI: Add AI-generated E2E tests',
+        message: TEST_COMMIT_MESSAGE,
         tree: tree.sha,
         parents: [ref.object.sha],
     });
@@ -35773,11 +35798,7 @@ async function run() {
             core.info('🔄 Running in migration mode (Cypress → Playwright)');
             const llmClient = (0, llm_client_1.createLLMClient)(config);
             const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
-            const report = await (0, migrator_1.runMigration)(config, llmClient, workDir);
-            // Runs each converted spec and heals the failing ones; a heal that
-            // passes replaces the file. The commit below still takes every converted file.
-            await (0, migration_verifier_1.runConvertedSpecs)(report, config, workDir, llmClient);
-            // Commit and report — only if running in a PR context
+            // Commit and report only if running in a PR context
             let prContext = null;
             try {
                 prContext = (0, diff_parser_1.getPRContext)();
@@ -35785,12 +35806,19 @@ async function run() {
             catch {
                 core.info('ℹ️ No PR context — skipping commit and PR comment (migration results are in the output)');
             }
-            // Commit converted tests if auto-commit is on
-            if (config.autoCommit && token && report.converted > 0 && prContext) {
+            // A target file that already exists is replaced only when it is GreenCI's
+            // own work from an earlier push. With no PR to ask about, never.
+            const report = await (0, migrator_1.runMigration)(config, llmClient, workDir, async (target) => token && prContext ? (0, git_ops_1.lastWrittenByGreenCI)(token, prContext, target) : false);
+            // Runs each converted spec and heals the failing ones; a heal that
+            // passes replaces the file. The commit below still takes every converted file.
+            await (0, migration_verifier_1.runConvertedSpecs)(report, config, workDir, llmClient);
+            // Commit converted tests if auto-commit is on: every converted file,
+            // needs-review ones included.
+            const convertedPaths = report.files
+                .filter(migration_reporter_1.hasConvertedSpec)
+                .map((f) => `${workDir}/${f.target}`);
+            if (config.autoCommit && token && convertedPaths.length > 0 && prContext) {
                 core.info('📝 Committing converted tests...');
-                const convertedPaths = report.files
-                    .filter((f) => f.status !== 'failed')
-                    .map((f) => `${workDir}/${f.target}`);
                 await (0, git_ops_1.commitTests)(token, prContext, convertedPaths, workDir);
             }
             // Post the migration report as a PR comment, or update the last run's.
@@ -35806,7 +35834,7 @@ async function run() {
             core.setOutput('tests-generated', String(report.totalFiles));
             core.setOutput('tests-passed', String(passed));
             core.setOutput('tests-failed', String(failed));
-            core.info(`🌱 GreenCI migration complete: ${report.totalFiles - report.failed}/${report.totalFiles} files converted, ` +
+            core.info(`🌱 GreenCI migration complete: ${convertedPaths.length}/${report.totalFiles} files converted, ` +
                 `${passed} passed their run`);
             return;
         }
@@ -36268,11 +36296,23 @@ class GreenCIClient {
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.MIGRATION_COMMENT_MARKER = void 0;
+exports.hasConvertedSpec = hasConvertedSpec;
 exports.buildMigrationReportBody = buildMigrationReportBody;
 const playwright_converter_1 = __nccwpck_require__(5945);
+const STATUS_ICON = {
+    converted: '✅',
+    'needs-review': '⚠️',
+    failed: '❌',
+    skipped: '⏭️',
+};
 exports.MIGRATION_COMMENT_MARKER = '<!-- greenci-migration-report -->';
+/** True for a result with a converted spec on disk: to run, and to commit. */
+function hasConvertedSpec(file) {
+    return file.status === 'converted' || file.status === 'needs-review';
+}
 function buildMigrationReportBody(report) {
     const duration = (report.duration / 1000).toFixed(1);
+    const skipped = report.files.filter((f) => f.status === 'skipped');
     const statusEmoji = report.failed === 0 ? '✅' : '⚠️';
     let body = `${exports.MIGRATION_COMMENT_MARKER}\n`;
     body += `## ${statusEmoji} GreenCI Cypress → Playwright Migration Report\n\n`;
@@ -36283,6 +36323,8 @@ function buildMigrationReportBody(report) {
     body += `| Converted | ✅ ${report.converted} |\n`;
     body += `| Needs Review | ⚠️ ${report.needsReview} |\n`;
     body += `| Failed | ❌ ${report.failed} |\n`;
+    if (skipped.length > 0)
+        body += `| Skipped | ⏭️ ${skipped.length} |\n`;
     body += `| Duration | ${duration}s |\n\n`;
     // File details
     if (report.files.length > 0) {
@@ -36290,8 +36332,8 @@ function buildMigrationReportBody(report) {
         body += `| Source | Target | Status | Confidence | Ran | Notes |\n`;
         body += `|--------|--------|--------|------------|-----|-------|\n`;
         for (const file of report.files) {
-            const statusIcon = file.status === 'converted' ? '✅' : file.status === 'needs-review' ? '⚠️' : '❌';
-            const confidence = `${Math.round(file.confidence * 100)}%`;
+            const statusIcon = STATUS_ICON[file.status];
+            const confidence = file.status === 'skipped' ? '—' : `${Math.round(file.confidence * 100)}%`;
             const notes = clearedByHeal(file)
                 ? 'Healed; see below'
                 : file.notes.length > 0
@@ -36363,6 +36405,14 @@ function buildMigrationReportBody(report) {
             for (const note of file.notes) {
                 body += `  - ${note}\n`;
             }
+        }
+        body += '\n';
+    }
+    if (skipped.length > 0) {
+        body += `### ⏭️ Existing Files Left Alone\n\n`;
+        body += `These target files were already there, and their last change was not made by GreenCI, so they were not replaced and the Cypress tests were not converted. To convert one, rename or remove the existing file and run the migration again:\n\n`;
+        for (const file of skipped) {
+            body += `- \`${file.target}\` (from \`${file.source}\`)\n`;
         }
         body += '\n';
     }
@@ -36480,6 +36530,7 @@ const self_healer_1 = __nccwpck_require__(6523);
 const auth_scaffold_1 = __nccwpck_require__(7972);
 const context_builder_1 = __nccwpck_require__(3070);
 const requirements_1 = __nccwpck_require__(6475);
+const migration_reporter_1 = __nccwpck_require__(5649);
 const MAX_RUN_ERROR = 1000;
 /**
  * Run each converted spec once against the app and send the ones that fail
@@ -36491,7 +36542,7 @@ const MAX_RUN_ERROR = 1000;
  * Playwright leaves the files without a run result.
  */
 async function runConvertedSpecs(report, config, workDir, llmClient) {
-    const files = report.files.filter((f) => f.status !== 'failed');
+    const files = report.files.filter(migration_reporter_1.hasConvertedSpec);
     if (files.length === 0)
         return;
     try {
@@ -36724,7 +36775,12 @@ const cypress_parser_1 = __nccwpck_require__(5790);
 const playwright_converter_1 = __nccwpck_require__(5945);
 const migration_reporter_1 = __nccwpck_require__(5649);
 Object.defineProperty(exports, "buildMigrationReportBody", ({ enumerable: true, get: function () { return migration_reporter_1.buildMigrationReportBody; } }));
-async function runMigration(config, llmClient, workDir) {
+/**
+ * `mayReplace` is asked about each target file that already exists, by its path
+ * from `workDir`. On false the file stays as it is and its Cypress test is
+ * reported as skipped (GC-354).
+ */
+async function runMigration(config, llmClient, workDir, mayReplace) {
     const startTime = Date.now();
     const cypressDir = path.resolve(workDir, config.cypressDir);
     const targetDir = path.resolve(workDir, config.testDir);
@@ -36747,10 +36803,12 @@ async function runMigration(config, llmClient, workDir) {
     const results = [];
     for (const filePath of cypressFiles) {
         core.info(`🔄 Converting: ${path.relative(workDir, filePath)}`);
-        const result = await convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir);
+        const result = await convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir, mayReplace);
         results.push(result);
         const icon = result.status === 'converted' ? '✅' : result.status === 'needs-review' ? '⚠️' : '❌';
-        core.info(`  ${icon} ${result.status} (confidence: ${Math.round(result.confidence * 100)}%)`);
+        core.info(result.status === 'skipped'
+            ? `  ⏭️ skipped: ${result.target} already exists and GreenCI did not write it`
+            : `  ${icon} ${result.status} (confidence: ${Math.round(result.confidence * 100)}%)`);
     }
     const report = {
         totalFiles: cypressFiles.length,
@@ -36765,9 +36823,10 @@ async function runMigration(config, llmClient, workDir) {
     core.info(`  Converted: ${report.converted}`);
     core.info(`  Needs Review: ${report.needsReview}`);
     core.info(`  Failed: ${report.failed}`);
+    core.info(`  Skipped: ${results.filter((r) => r.status === 'skipped').length}`);
     return report;
 }
-async function convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir) {
+async function convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir, mayReplace) {
     const relativePath = path.relative(cypressDir, filePath);
     // Convert filename: *.cy.ts → *.spec.ts
     const targetFilename = relativePath
@@ -36777,6 +36836,16 @@ async function convertFile(filePath, cypressDir, targetDir, config, llmClient, w
     const source = path.relative(workDir, filePath);
     const target = path.relative(workDir, targetPath);
     try {
+        if (fs.existsSync(targetPath) && !(await mayReplace(target))) {
+            return {
+                source,
+                target,
+                code: '',
+                status: 'skipped',
+                notes: ['Target file already exists; left as it is'],
+                confidence: 0,
+            };
+        }
         const fileInfo = (0, cypress_parser_1.parseCypressFile)(filePath);
         // Step 1: Static conversion
         const { code: staticCode, notes, confidence: staticConfidence, } = (0, playwright_converter_1.convertCypressToPlaywright)(fileInfo.rawSource);

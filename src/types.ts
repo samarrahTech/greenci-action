@@ -238,7 +238,8 @@ export interface MigrationResult {
   source: string;
   target: string;
   code: string;
-  status: 'converted' | 'needs-review' | 'failed';
+  /** skipped: a file GreenCI did not write is already at the target; it was left alone. */
+  status: 'converted' | 'needs-review' | 'failed' | 'skipped';
   notes: string[];
   confidence: number;
   /** The converted spec's run against the app (and its heal); absent when Playwright could not be set up. */

@@ -22,7 +22,7 @@ import { getPRContext, getChangedFiles, filterTestableFiles } from '../src/diff-
 import { buildChangeContext } from '../src/context-builder';
 import { createLLMClient } from '../src/llm-client';
 import { generateAndRunTests, runExistingSuite } from '../src/test-generator';
-import { commitTests } from '../src/git-ops';
+import { commitTests, lastWrittenByGreenCI } from '../src/git-ops';
 import { postComment, postReport } from '../src/pr-reporter';
 import { runMigration, buildMigrationReportBody } from '../src/migrator';
 import { runConvertedSpecs } from '../src/migration-verifier';
@@ -222,6 +222,46 @@ describe('index (run)', () => {
       (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, mode: 'migrate' });
       (buildMigrationReportBody as jest.Mock).mockReturnValue('<!-- marker --> report body');
       (postComment as jest.Mock).mockResolvedValue('https://github.com/comment/7');
+    });
+
+    it('commits every converted file, also when all need review, and no skipped one', async () => {
+      (runMigration as jest.Mock).mockResolvedValue(
+        migrated([
+          { status: 'needs-review', target: 'e2e/a.spec.ts' },
+          { status: 'needs-review', target: 'e2e/b.spec.ts' },
+          { status: 'failed', target: 'e2e/c.spec.ts' },
+          { status: 'skipped', target: 'e2e/d.spec.ts' },
+        ])
+      );
+      await executeRun();
+      expect(commitTests).toHaveBeenCalledWith(
+        'mock-token',
+        mockPRContext,
+        [
+          expect.stringMatching(/\/e2e\/a\.spec\.ts$/),
+          expect.stringMatching(/\/e2e\/b\.spec\.ts$/),
+        ],
+        expect.any(String)
+      );
+    });
+
+    it('asks git who wrote an existing target, and never replaces one without a PR', async () => {
+      (runMigration as jest.Mock).mockResolvedValue(migrated([]));
+      (lastWrittenByGreenCI as jest.Mock).mockResolvedValue(true);
+      await executeRun();
+      const mayReplace = (runMigration as jest.Mock).mock.calls[0][3];
+      expect(await mayReplace('e2e/a.spec.ts')).toBe(true);
+      expect(lastWrittenByGreenCI).toHaveBeenCalledWith(
+        'mock-token',
+        mockPRContext,
+        'e2e/a.spec.ts'
+      );
+
+      (getPRContext as jest.Mock).mockImplementationOnce(() => {
+        throw new Error('no PR');
+      });
+      await executeRun();
+      expect(await (runMigration as jest.Mock).mock.calls[1][3]('e2e/a.spec.ts')).toBe(false);
     });
 
     it('posts the report through the marker-updating, size-capped comment', async () => {

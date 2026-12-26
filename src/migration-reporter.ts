@@ -1,10 +1,23 @@
 import { MigrationReport, MigrationResult, MigrationRun } from './types';
 import { leftovers } from './playwright-converter';
 
+const STATUS_ICON: Record<MigrationResult['status'], string> = {
+  converted: '✅',
+  'needs-review': '⚠️',
+  failed: '❌',
+  skipped: '⏭️',
+};
+
 export const MIGRATION_COMMENT_MARKER = '<!-- greenci-migration-report -->';
+
+/** True for a result with a converted spec on disk: to run, and to commit. */
+export function hasConvertedSpec(file: MigrationResult): boolean {
+  return file.status === 'converted' || file.status === 'needs-review';
+}
 
 export function buildMigrationReportBody(report: MigrationReport): string {
   const duration = (report.duration / 1000).toFixed(1);
+  const skipped = report.files.filter((f) => f.status === 'skipped');
   const statusEmoji = report.failed === 0 ? '✅' : '⚠️';
 
   let body = `${MIGRATION_COMMENT_MARKER}\n`;
@@ -17,6 +30,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   body += `| Converted | ✅ ${report.converted} |\n`;
   body += `| Needs Review | ⚠️ ${report.needsReview} |\n`;
   body += `| Failed | ❌ ${report.failed} |\n`;
+  if (skipped.length > 0) body += `| Skipped | ⏭️ ${skipped.length} |\n`;
   body += `| Duration | ${duration}s |\n\n`;
 
   // File details
@@ -26,9 +40,8 @@ export function buildMigrationReportBody(report: MigrationReport): string {
     body += `|--------|--------|--------|------------|-----|-------|\n`;
 
     for (const file of report.files) {
-      const statusIcon =
-        file.status === 'converted' ? '✅' : file.status === 'needs-review' ? '⚠️' : '❌';
-      const confidence = `${Math.round(file.confidence * 100)}%`;
+      const statusIcon = STATUS_ICON[file.status];
+      const confidence = file.status === 'skipped' ? '—' : `${Math.round(file.confidence * 100)}%`;
       const notes = clearedByHeal(file)
         ? 'Healed; see below'
         : file.notes.length > 0
@@ -104,6 +117,15 @@ export function buildMigrationReportBody(report: MigrationReport): string {
       for (const note of file.notes) {
         body += `  - ${note}\n`;
       }
+    }
+    body += '\n';
+  }
+
+  if (skipped.length > 0) {
+    body += `### ⏭️ Existing Files Left Alone\n\n`;
+    body += `These target files were already there, and their last change was not made by GreenCI, so they were not replaced and the Cypress tests were not converted. To convert one, rename or remove the existing file and run the migration again:\n\n`;
+    for (const file of skipped) {
+      body += `- \`${file.target}\` (from \`${file.source}\`)\n`;
     }
     body += '\n';
   }
