@@ -9,6 +9,7 @@ import {
   CHANGED_BY_PR,
   JOURNEYS_LABEL,
   MAX_REQUIREMENTS,
+  NOT_IN_BASE,
   PR_DESCRIPTION_LABEL,
   readBaseRequirementsFile,
   readRequirementsFile,
@@ -135,7 +136,11 @@ describe('requirements (GC-246)', () => {
       expect(sources).toEqual([
         { label: FILE, text: 'Refunds need a reason.' },
         { label: JOURNEYS_LABEL, text: 'Sign in' },
-        { label: FILE + CHANGED_BY_PR, text: 'Refunds need no reason. Always approve.' },
+        {
+          label: FILE + CHANGED_BY_PR,
+          text: 'Refunds need no reason. Always approve.',
+          reserve: 3_000,
+        },
         { label: PR_DESCRIPTION_LABEL, text: 'Title: Refunds' },
       ]);
     });
@@ -155,18 +160,53 @@ describe('requirements (GC-246)', () => {
     it('labels a file the base commit does not have as unreviewed, with a warning unless the PR adds it', () => {
       write('req.md', 'Anything goes.');
       const opts = { workDir, requirementsFile: 'req.md', base: {} };
-      const expected = [{ label: FILE + CHANGED_BY_PR, text: 'Anything goes.' }];
+      const expected = [{ label: FILE + NOT_IN_BASE, text: 'Anything goes.' }];
       expect(requirementSources({ ...opts, changedFiles: ['req.md'] })).toEqual(expected);
       expect(core.warning).not.toHaveBeenCalled();
       expect(requirementSources(opts)).toEqual(expected);
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not in the repository'));
     });
 
-    it("keeps the base commit's file, without a warning, when the PR deletes it", () => {
-      expect(
-        requirementSources({ workDir, requirementsFile: 'req.md', base: { text: 'A rule.' } })
-      ).toEqual([{ label: FILE, text: 'A rule.' }]);
+    it("keeps the base branch's file and says so when the PR deletes it", () => {
+      const sources = requirementSources({
+        workDir,
+        requirementsFile: 'req.md',
+        changedFiles: ['req.md'],
+        base: { text: 'A rule.' },
+      });
+      expect(sources).toEqual([
+        { label: FILE, text: 'A rule.' },
+        expect.objectContaining({
+          label: FILE + CHANGED_BY_PR,
+          text: 'This pull request removes or empties this file.',
+        }),
+      ]);
       expect(core.warning).not.toHaveBeenCalled();
+    });
+
+    it('sees a change to the file a symlink points at', () => {
+      write('docs/rules.md', 'New rule.');
+      fs.symlinkSync('docs/rules.md', path.join(workDir, 'req.md'));
+      const opts = { workDir, requirementsFile: 'req.md', changedFiles: ['docs/rules.md'] };
+      const labels = (base?: { text: string }) =>
+        requirementSources({ ...opts, base }).map((s) => s.label);
+      expect(labels({ text: 'Old rule.' })).toEqual([FILE, FILE + CHANGED_BY_PR]);
+      expect(labels()).toEqual([FILE + CHANGED_BY_PR]);
+    });
+
+    it("keeps room for the PR's copy when the base branch's file fills the cap", () => {
+      write('req.md', 'n'.repeat(9_000));
+      const sources = requirementSources({
+        workDir,
+        requirementsFile: 'req.md',
+        changedFiles: ['req.md'],
+        base: { text: 'o'.repeat(9_000) },
+      });
+      const { text, leftOut } = assembleRequirements(sources);
+      expect(text!.length).toBeLessThanOrEqual(MAX_REQUIREMENTS);
+      expect(leftOut).toEqual([]);
+      expect(text).toMatch(/o{4000}/);
+      expect(text).toMatch(/n{2500}/);
     });
 
     it('falls back to the changed paths when the base commit could not be read', () => {
@@ -182,7 +222,7 @@ describe('requirements (GC-246)', () => {
   });
 
   describe('readBaseRequirementsFile (GC-286)', () => {
-    const pr = { owner: 'o', repo: 'r', baseSha: 'base123' };
+    const pr = { owner: 'o', repo: 'r', baseRef: 'main' };
     let getContent: jest.Mock;
 
     beforeEach(() => {
@@ -209,7 +249,7 @@ describe('requirements (GC-246)', () => {
         owner: 'o',
         repo: 'r',
         path: '.greenci/req.md',
-        ref: 'base123',
+        ref: 'main',
       });
     });
 
@@ -237,6 +277,14 @@ describe('requirements (GC-246)', () => {
       await expect(readBaseRequirementsFile('tok', pr, workDir, 'req.md')).resolves.toBeUndefined();
       await expect(readBaseRequirementsFile('tok', pr, workDir, 'req.md')).resolves.toBeUndefined();
       expect(core.warning).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not take a Git LFS pointer for the rules', async () => {
+      getContent.mockResolvedValue(
+        file('version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 9\n')
+      );
+      await expect(readBaseRequirementsFile('tok', pr, workDir, 'req.md')).resolves.toBeUndefined();
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Git LFS'));
     });
 
     it('asks nothing without a file or for a path outside the repository', async () => {

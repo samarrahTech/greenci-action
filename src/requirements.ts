@@ -19,11 +19,11 @@ import { parseJourneys } from './bootstrap-context';
  * PR runs check out the PR, so the PR can change the requirements file, and
  * the workflow file that holds `journeys`; otherwise a PR could rewrite the
  * rules its own tests are checked against. So the requirements file is read
- * as the base commit has it (GitHub's contents API), and the PR's copy, when
+ * as the base branch has it (GitHub's contents API), and the PR's copy, when
  * the PR changes the file, is sent as a separate block labelled unreviewed,
  * like the PR description. A copy that differs though the PR does not list the
- * file (the checkout is on another base commit, or the PR repoints a symlink)
- * is not sent: the base commit's text stands.
+ * file (the checkout is on an older base commit) is not sent: the base
+ * branch's text stands.
  *
  * Accepted limits:
  * - When the base version cannot be fetched (API error, a file over 1 MB),
@@ -31,8 +31,9 @@ import { parseJourneys } from './bootstrap-context';
  * - `journeys` and `requirements-file` are workflow inputs. A PR that edits
  *   any file under .github/workflows gets its journeys labelled unreviewed;
  *   inputs set elsewhere (a reusable workflow in another repo, a composite
- *   action) are not detected. A PR that repoints `requirements-file` still
- *   gets that path as the base commit has it, so it cannot add text.
+ *   action) are not detected. A PR that repoints `requirements-file` to a
+ *   file it adds leaves the reviewed rules out of its own run; that file is
+ *   labelled unreviewed, with a warning.
  */
 
 /** The API's cap on `context.requirements`, in UTF-16 units (string length). */
@@ -47,10 +48,20 @@ export const JOURNEYS_LABEL = 'Journeys (from the workflow)';
 export const PR_DESCRIPTION_LABEL =
   'Pull request title and description (written by the pull request author; unreviewed)';
 export const CHANGED_BY_PR = ' (changed by this pull request; unreviewed)';
+/** Contains CHANGED_BY_PR's words: the prompts treat both the same. */
+export const NOT_IN_BASE =
+  ' (not in the base branch, so added or changed by this pull request; unreviewed)';
+const REMOVED_BY_PR = 'This pull request removes or empties this file.';
+/** Room kept for the PR's copy, which would otherwise be the first thing cut. */
+const PR_COPY_ROOM = 3_000;
+/** A file kept in Git LFS comes back from the API as this pointer, not its text. */
+const LFS_POINTER = 'version https://git-lfs.github.com/spec/';
 
 export interface RequirementsSource {
   label: string;
   text: string;
+  /** Characters of the cap that earlier sources must leave for this one. */
+  reserve?: number;
 }
 
 /** The requirements file's text, or undefined (with a warning) when it cannot be used. */
@@ -107,14 +118,19 @@ function repoPath(workDir: string, file: string): string {
   return path.relative(workDir, path.resolve(workDir, file)).split(path.sep).join('/');
 }
 
+/** The same with symlinks resolved: GitHub lists a change under the target's path. */
+function realRepoPath(workDir: string, file: string): string {
+  return repoPath(realPathOrSelf(workDir), realPathOrSelf(path.resolve(workDir, file)));
+}
+
 /**
- * The requirements file as the base commit has it: `{ text }`, `{}` when it
+ * The requirements file as the base branch has it now: `{ text }`, `{}` when it
  * is not a file there (absent, a directory, a symlink that leaves the repo),
  * or undefined when that could not be found out.
  */
 export async function readBaseRequirementsFile(
   token: string,
-  pr: Pick<PRContext, 'owner' | 'repo' | 'baseSha'>,
+  pr: Pick<PRContext, 'owner' | 'repo' | 'baseRef'>,
   workDir: string,
   file: string | undefined
 ): Promise<{ text?: string } | undefined> {
@@ -127,23 +143,32 @@ export async function readBaseRequirementsFile(
       owner: pr.owner,
       repo: pr.repo,
       path: relative,
-      ref: pr.baseSha,
+      // The branch, not the event's base.sha: the checkout merges the PR into
+      // the branch as it is now, which can be newer.
+      ref: pr.baseRef,
     });
     // A symlink to a file in the repo comes back as that file.
     if (Array.isArray(data) || data.type !== 'file') return {};
     if (data.encoding !== 'base64') {
       // Over 1 MB the API sends no content.
       core.warning(
-        `requirements-file ${file} could not be read at the base commit (${data.size} bytes); labelling it by the files the pull request changes.`
+        `requirements-file ${file} could not be read at the base branch (${data.size} bytes); labelling it by the files the pull request changes.`
       );
       return undefined;
     }
     const bytes = Buffer.from(data.content, 'base64').subarray(0, MAX_FILE_BYTES);
-    return { text: bytes.toString('utf-8') };
+    const text = bytes.toString('utf-8');
+    if (text.startsWith(LFS_POINTER)) {
+      core.warning(
+        `requirements-file ${file} is in Git LFS, so it could not be read at the base branch; labelling it by the files the pull request changes.`
+      );
+      return undefined;
+    }
+    return { text };
   } catch (err) {
     if ((err as { status?: number })?.status === 404) return {};
     core.warning(
-      `requirements-file ${file} could not be read at the base commit (${err instanceof Error ? err.message : err}); labelling it by the files the pull request changes.`
+      `requirements-file ${file} could not be read at the base branch (${err instanceof Error ? err.message : err}); labelling it by the files the pull request changes.`
     );
     return undefined;
   }
@@ -160,7 +185,7 @@ export function requirementSources(opts: {
   pr?: { title?: string; body?: string | null };
   /** Repo paths the PR changes (all of them, not only testable ones). */
   changedFiles?: string[];
-  /** The file at the base commit (readBaseRequirementsFile); undefined when not known. */
+  /** The file at the base branch (readBaseRequirementsFile); undefined when not known. */
   base?: { text?: string };
 }): RequirementsSource[] {
   const sources: RequirementsSource[] = [];
@@ -171,29 +196,37 @@ export function requirementSources(opts: {
     const relative = repoPath(opts.workDir, file);
     // The label is the workflow author's path; keep it on one line.
     const label = `Requirements file: ${relative.replace(/[\r\n]+/g, ' ')}`;
+    const changedByPr = changed.has(relative) || changed.has(realRepoPath(opts.workDir, file));
     if (opts.base) {
       const baseText = opts.base.text?.trim();
       const text = readRequirementsFile(opts.workDir, file, Boolean(baseText))?.trim();
       if (baseText) sources.push({ label, text: baseText });
       // Line endings aside: a Windows checkout may have turned LF into CRLF.
-      const lf = (t?: string) => t?.replace(/\r\n/g, '\n');
-      const differs = text && lf(text) !== lf(baseText);
-      if (differs && baseText && !changed.has(relative)) {
-        core.info(
-          `requirements-file ${relative} differs from the base commit, but this pull request does not change it; using the base commit's version.`
-        );
-      } else if (differs) {
-        if (!baseText && !changed.has(relative)) {
-          core.warning(
-            `requirements-file ${relative} is not in the repository at the base commit, so it is sent as unreviewed. ` +
-              'Set the path as it is in the repository, not a path another step created.'
+      const lf = (t?: string) => t?.replace(/\r\n/g, '\n') ?? '';
+      if (lf(text) !== lf(baseText)) {
+        if (baseText && !changedByPr) {
+          core.info(
+            `requirements-file ${relative} differs from the base branch, but this pull request does not change it; using the base branch's version.`
           );
+        } else if (baseText) {
+          prCopy = {
+            label: label + CHANGED_BY_PR,
+            text: text || REMOVED_BY_PR,
+            reserve: PR_COPY_ROOM,
+          };
+        } else if (text) {
+          if (!changedByPr) {
+            core.warning(
+              `requirements-file ${relative} is not in the repository at the base branch, so it is sent as unreviewed. ` +
+                'Set the path as it is in the repository, not a path another step created.'
+            );
+          }
+          prCopy = { label: label + NOT_IN_BASE, text };
         }
-        prCopy = { label: label + CHANGED_BY_PR, text };
       }
     } else {
       const text = readRequirementsFile(opts.workDir, file)?.trim();
-      if (text) sources.push({ label: label + (changed.has(relative) ? CHANGED_BY_PR : ''), text });
+      if (text) sources.push({ label: label + (changedByPr ? CHANGED_BY_PR : ''), text });
     }
   }
   const journeys = parseJourneys(opts.journeys ?? '').join('\n');
@@ -221,8 +254,8 @@ function block(label: string, text: string): string {
 
 /**
  * The labelled blocks, joined, within MAX_REQUIREMENTS. Earlier sources get
- * the room first, so the requirements file is the last thing cut; a source
- * that would get fewer than MIN_USEFUL characters is left out.
+ * the room first, less what a later source reserves, so the requirements file
+ * is the last thing cut; a source that would get fewer than MIN_USEFUL characters is left out.
  */
 export function assembleRequirements(sources: RequirementsSource[]): {
   text?: string;
@@ -235,9 +268,13 @@ export function assembleRequirements(sources: RequirementsSource[]): {
   const shortened: string[] = [];
   const leftOut: string[] = [];
   let used = 0;
-  for (const { label, text } of sources) {
+  // A source shorter than its reserve needs only its own length.
+  const reserved = (s: RequirementsSource) =>
+    Math.min(s.reserve ?? 0, block(s.label, s.text).length + 1);
+  for (const [i, { label, text }] of sources.entries()) {
     const sep = blocks.length > 0 ? 1 : 0;
-    const room = MAX_REQUIREMENTS - used - sep;
+    const later = sources.slice(i + 1).reduce((sum, s) => sum + reserved(s), 0);
+    const room = MAX_REQUIREMENTS - used - sep - later;
     const full = block(label, text);
     if (full.length <= room) {
       blocks.push(full);

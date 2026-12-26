@@ -50,6 +50,7 @@ const mockPRContext = {
   repo: 'repo',
   prNumber: 1,
   baseSha: 'base',
+  baseRef: 'main',
   headSha: 'head',
   branch: 'feature',
 };
@@ -145,7 +146,7 @@ describe('index (run)', () => {
       await executeRun();
       expect(readBaseRequirementsFile).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ baseSha: 'base' }),
+        expect.objectContaining({ baseRef: 'main' }),
         expect.any(String),
         '.greenci/requirements.md'
       );

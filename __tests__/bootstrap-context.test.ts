@@ -44,6 +44,8 @@ describe('parseJourneys markers', () => {
     ['- 1. Sign in', ['Sign in']],
     ['1.Sign in', ['Sign in']],
     ['-Sign in', ['Sign in']],
+    ['-/login works', ['/login works']],
+    ['1./checkout', ['/checkout']],
     ['---', []],
     ['1.', []],
   ])('parses %j', (line, expected) => {

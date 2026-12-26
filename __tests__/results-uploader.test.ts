@@ -9,6 +9,7 @@ const prContext: PRContext = {
   repo: 'web-app',
   prNumber: 7,
   baseSha: 'base',
+  baseRef: 'main',
   headSha: 'abc123def456',
   branch: 'feature/login',
 };
