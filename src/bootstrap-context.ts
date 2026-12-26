@@ -12,10 +12,16 @@ const MAX_HTML_PER_PAGE = 50_000;
 
 /** Parse the multiline `journeys` input into individual journey descriptions. */
 export function parseJourneys(input: string): string[] {
-  return input
-    .split('\n')
-    .map((line) => line.replace(/^\s*[-*\d.)]+\s*/, '').trim())
-    .filter(Boolean);
+  return (
+    input
+      .split('\n')
+      // List markers ("- ", "* ", "1. ", "2) ", also nested), not text that starts like one:
+      // "2FA sign-in", "-5% off" and "**Checkout**" stay whole. A line of only markers is dropped.
+      .map((line) =>
+        line.replace(/^\s*(?:(?:[-*]+|\d+[.)])(?:\s+|$)|(?:-|\d+[.)])(?=[\p{L}/"'(]))+/u, '').trim()
+      )
+      .filter(Boolean)
+  );
 }
 
 /**

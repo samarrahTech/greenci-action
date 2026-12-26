@@ -63,7 +63,56 @@ describe('healFailedTests', () => {
       generateTests: jest.fn(),
       healTest: jest.fn(),
     };
+    (testRunner.writeTests as jest.Mock).mockImplementation(async (tests: GeneratedTest[]) =>
+      tests.map((t) => `/work/${t.filename}`)
+    );
+  });
+
+  it('stops when the healed test cannot be written, and does not count the old file as healed', async () => {
     (testRunner.writeTests as jest.Mock).mockResolvedValue([]);
+    (mockLLMClient.healTest as jest.Mock).mockResolvedValue({ ...failedTest, code: 'fixed code' });
+    (testRunner.runTests as jest.Mock).mockResolvedValue([{ ...failedResult, passed: true }]);
+
+    const { healed, results, attempts } = await healFailedTests(
+      [{ test: failedTest, result: failedResult }],
+      mockContext,
+      { ...mockConfig, maxRetries: 3 },
+      mockLLMClient,
+      '/work'
+    );
+
+    expect(healed).toEqual([]);
+    expect(results).toEqual([failedResult]);
+    expect(attempts).toEqual([1]);
+    expect(testRunner.runTests).not.toHaveBeenCalled();
+    expect(mockLLMClient.healTest).toHaveBeenCalledTimes(1);
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('could not be written'));
+    expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('could not be healed'));
+  });
+
+  it('puts back the version the reported result ran when a rerun throws', async () => {
+    const first = { ...failedTest, code: 'first rewrite' };
+    const second = { ...failedTest, code: 'second rewrite' };
+    (mockLLMClient.healTest as jest.Mock)
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second);
+    const firstResult = { ...failedResult, error: 'still not found' };
+    (testRunner.runTests as jest.Mock)
+      .mockResolvedValueOnce([firstResult])
+      .mockRejectedValueOnce(new Error('runner crashed'));
+
+    const { healed, results } = await healFailedTests(
+      [{ test: failedTest, result: failedResult }],
+      mockContext,
+      { ...mockConfig, maxRetries: 2 },
+      mockLLMClient,
+      '/work'
+    );
+
+    expect(healed).toEqual([]);
+    expect(results[0].error).toBe('still not found');
+    const writes = (testRunner.writeTests as jest.Mock).mock.calls.map((c) => c[0][0].code);
+    expect(writes).toEqual(['first rewrite', 'second rewrite', 'first rewrite']);
   });
 
   it('should heal a test on first attempt', async () => {

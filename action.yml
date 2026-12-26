@@ -18,7 +18,7 @@ inputs:
     required: false
     default: ''
   requirements-file:
-    description: "PR runs: path in the repo to a plain-text or Markdown file of product requirements (business rules), for example .greenci/requirements.md. Its text is sent with generate and self-heal requests so tests check what the product should do. A missing file warns and the run continues. Requirements are capped at 8,000 characters in all; this file gets the room first"
+    description: "PR runs: path in the repo to a plain-text or Markdown file of product requirements (business rules), for example .greenci/requirements.md. Its text is sent with generate and self-heal requests so tests check what the product should do. It is read as the base branch has it; when the pull request's copy differs, that copy is sent too, labelled unreviewed. A missing file warns and the run continues. Requirements are capped at 8,000 characters in all; this file gets the room first"
     required: false
     default: ''
   pr-description:

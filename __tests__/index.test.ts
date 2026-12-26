@@ -27,7 +27,7 @@ import { postComment, postReport } from '../src/pr-reporter';
 import { runMigration, buildMigrationReportBody } from '../src/migrator';
 import { runConvertedSpecs } from '../src/migration-verifier';
 import { uploadTraces } from '../src/trace-uploader';
-import { buildRequirements } from '../src/requirements';
+import { buildRequirements, readBaseRequirementsFile } from '../src/requirements';
 
 const mockConfig = {
   apiKey: 'mock-key',
@@ -49,6 +49,7 @@ const mockPRContext = {
   repo: 'repo',
   prNumber: 1,
   baseSha: 'base',
+  baseRef: 'main',
   headSha: 'head',
   branch: 'feature',
 };
@@ -132,6 +133,24 @@ describe('index (run)', () => {
       );
       expect((generateAndRunTests as jest.Mock).mock.calls[0][0].requirements).toBe(
         '### Journeys (from the workflow)\nSign in'
+      );
+    });
+
+    it("passes the requirements file's base-commit version (GC-286)", async () => {
+      (getConfig as jest.Mock).mockReturnValue({
+        ...mockConfig,
+        requirementsFile: '.greenci/requirements.md',
+      });
+      (readBaseRequirementsFile as jest.Mock).mockResolvedValue({ text: 'A rule.' });
+      await executeRun();
+      expect(readBaseRequirementsFile).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ baseRef: 'main' }),
+        expect.any(String),
+        '.greenci/requirements.md'
+      );
+      expect(buildRequirements).toHaveBeenCalledWith(
+        expect.objectContaining({ base: { text: 'A rule.' } })
       );
     });
 

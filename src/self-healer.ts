@@ -19,7 +19,11 @@ import { unreachableOrigin, unreachableResult } from './unreachable';
 
 export interface HealingOutcome {
   healed: GeneratedTest[];
-  /** One per input failure, in input order: the healed run, or the failure as it stands. */
+  /**
+   * One per input failure, in input order: the healed run, or the failure as
+   * it stands. The file on disk is the version that result ran: the healed
+   * test, else the last rewrite that ran (or the input test, when none did).
+   */
   results: TestResult[];
   /** Heal requests made for each input failure, in input order (0 when none was sent). */
   attempts: number[];
@@ -81,11 +85,15 @@ export async function healFailedTests(
     // currentResult, which is what the PR reports if nothing heals.
     let healError = result.error || 'Unknown error';
     let wasHealed = false;
-    let bugSuspected = false;
+    // Healing ended before maxRetries attempts were spent (suspected app bug,
+    // app down, a write refused), so the "after N attempts" line would be wrong.
+    let stoppedEarly = false;
 
     for (let attempt = 1; attempt <= config.maxRetries; attempt++) {
       core.info(`🔧 Self-healing ${test.filename} (attempt ${attempt}/${config.maxRetries})`);
       attempts[attempts.length - 1] = attempt;
+      // Set while this attempt's rewrite is on disk but has no result yet.
+      let unran = false;
 
       try {
         const healedTest = await llmClient.healTest(
@@ -110,7 +118,7 @@ export async function healFailedTests(
             reasoning: healedTest.verdict.reasoning,
             error: currentResult.error,
           });
-          bugSuspected = true;
+          stoppedEarly = true;
           break;
         }
 
@@ -128,9 +136,18 @@ export async function healFailedTests(
           healError = `${healError}\n\nGreenCI rejected the previous fix because ${lint.reason}. Keep a real assertion about the page.`;
           continue;
         }
-        // Write and run the healed test
-        await writeTests([healedTest], workDir, config.testDir, protect);
+        // writeTests skips a file its path checks refuse; running anyway
+        // would rerun the old file and could count its pass as this heal.
+        // The path is the same on every attempt, so stop rather than retry.
+        const written = await writeTests([healedTest], workDir, config.testDir, protect);
+        if (written.length === 0) {
+          core.warning(`🚫 ${test.filename}: the healed test could not be written — stopping heal`);
+          stoppedEarly = true;
+          break;
+        }
+        unran = true;
         const [healedResult] = await runTests([healedTest], config, workDir, session);
+        unran = false;
 
         if (healedResult.passed) {
           core.info(`✅ ${test.filename} healed on attempt ${attempt}`);
@@ -147,7 +164,7 @@ export async function healFailedTests(
             `🔌 ${test.filename}: nothing answered at ${wentDown} on the rerun — stopping heal`
           );
           currentResult = unreachableResult(healedResult, wentDown);
-          bugSuspected = true; // suppresses the "could not be healed after N attempts" line: N attempts were not made
+          stoppedEarly = true;
           break;
         }
 
@@ -161,11 +178,13 @@ export async function healFailedTests(
         healError = healedResult.error || 'Unknown error';
       } catch (error) {
         core.warning(`Self-healing attempt ${attempt} failed: ${error}`);
+        // Put back the version currentResult ran (see HealingOutcome.results).
+        if (unran) await putBack(currentTest, workDir, config.testDir, protect);
       }
     }
 
     if (!wasHealed) {
-      if (!bugSuspected && config.maxRetries > 0) {
+      if (!stoppedEarly && config.maxRetries > 0) {
         core.warning(`❌ ${test.filename} could not be healed after ${config.maxRetries} attempts`);
       }
       results.push(currentResult);
@@ -173,4 +192,19 @@ export async function healFailedTests(
   }
 
   return { healed, results, attempts, suspectedBugs, authBlocked };
+}
+
+async function putBack(
+  test: GeneratedTest,
+  workDir: string,
+  testDir: string,
+  protect?: ProtectExisting
+): Promise<void> {
+  try {
+    await writeTests([{ ...test }], workDir, testDir, protect);
+  } catch (err) {
+    core.warning(
+      `Could not put back ${test.filename}: ${err instanceof Error ? err.message : err}`
+    );
+  }
 }

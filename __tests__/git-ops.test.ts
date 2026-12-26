@@ -35,6 +35,7 @@ const prContext: PRContext = {
   repo: 'test-repo',
   prNumber: 1,
   baseSha: 'base-sha',
+  baseRef: 'main',
   headSha: 'head-sha',
   branch: 'feature-branch',
 };

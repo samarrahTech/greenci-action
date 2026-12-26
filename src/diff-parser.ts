@@ -23,6 +23,7 @@ export function getPRContext(): PRContext {
     repo: context.repo.repo,
     prNumber: pr.number,
     baseSha: pr.base.sha,
+    baseRef: pr.base.ref,
     headSha: pr.head.sha,
     branch: pr.head.ref,
     title: pr.title,

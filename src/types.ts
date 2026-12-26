@@ -54,6 +54,8 @@ export interface PRContext {
   repo: string;
   prNumber: number;
   baseSha: string;
+  /** The base branch's name. */
+  baseRef: string;
   headSha: string;
   branch: string;
   /** From the pull_request event payload; sent only with `pr-description: true`. */

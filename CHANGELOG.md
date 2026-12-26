@@ -5,7 +5,7 @@ Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x rele
 ## Unreleased
 
 ### Added
-- **Product requirements on PR runs.** New input `requirements-file` (a path in your repo, for example `.greenci/requirements.md`) sends your business rules with every generate and self-heal request, so tests check what the product should do, and the healer can call a failure a likely app bug when the app breaks a stated rule. `journeys`, when set, is sent the same way on PR runs. New input `pr-description` (default `false`) adds the pull request title and description; whoever opens the PR writes that text, so the prompt labels it as unreviewed. Each source is its own labelled block, and a requirements file or workflow the pull request itself changes is labelled unreviewed too; together they are capped at 8,000 characters, the file first, and the log says what was cut. Same prompt in hosted and BYO-LLM modes.
+- **Product requirements on PR runs.** New input `requirements-file` (a path in your repo, for example `.greenci/requirements.md`) sends your business rules with every generate and self-heal request, so tests check what the product should do, and the healer can call a failure a likely app bug when the app breaks a stated rule. `journeys`, when set, is sent the same way on PR runs. New input `pr-description` (default `false`) adds the pull request title and description; whoever opens the PR writes that text, so the prompt labels it as unreviewed. Each source is its own labelled block. The requirements file is read as the base branch has it, so an edit to it in a pull request does not replace the reviewed rules: its copy is sent as a separate block labelled unreviewed, and so are `journeys` when the pull request changes a workflow file; together they are capped at 8,000 characters, the file first, and the log says what was cut. Same prompt in hosted and BYO-LLM modes.
 - Usage is attributed to your GreenCI project from the repository name, with no input needed. `project-id`, when set, is sent too; an ID that is not on your account logs a warning instead of failing the run.
 - Migrate mode now heals converted specs that fail their run, as generated tests are healed (up to `max-retries` attempts; a healed version that passes is what gets committed; a likely app bug is flagged, not healed), and the migration comment says per file whether it passed first time, was healed, still fails, looks like an app bug, or was not run because nothing answered at `base-url`.
 
@@ -18,6 +18,11 @@ Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x rele
 - When migrate mode heals a converted spec, the healer now gets the Cypress spec it was converted from and is told to keep checking what it checks, so a heal does not change what the test tests. Same in hosted and BYO-LLM modes.
 - A migration comment for a large suite is cut to fit GitHub's comment size limit, as the PR-run comment is, instead of failing to post.
 - A healed migrate spec whose healed code has no TODO or Cypress call left is no longer listed under "Items Needing Manual Review" with notes about the code the heal replaced. One that still has them stays listed, and the healed list says so.
+- A self-heal whose file could not be written (its path failed the test-dir checks) no longer counts as healed. The healer reran the old file and, if that passed, reported and committed a heal that never reached disk; it now stops healing that test and reports the failure.
+- A journey that starts with a number, such as "2FA sign-in", keeps it. Only list markers ("- ", "1. ", "2) ") are stripped.
+
+### Docs
+- The README no longer says run results can be deleted from the dashboard. They are kept until you delete your account or ask privacy@greenci.ai to delete them.
 
 ## v1.7.0
 
