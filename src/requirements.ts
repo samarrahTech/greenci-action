@@ -21,8 +21,8 @@ import { parseJourneys } from './bootstrap-context';
  * rules its own tests are checked against. So the requirements file is read
  * as the base branch has it (GitHub's contents API), and the PR's copy, when
  * the PR changes the file, is sent as a separate block labelled unreviewed,
- * like the PR description. A copy too long for its room is sent as GitHub's
- * diff of it, so that an edit far down the file is not cut off. A copy that differs though the PR does not list the
+ * like the PR description. When the whole copy does not fit, the lines the PR
+ * changes are sent instead, so that an edit far down the file is not cut off. A copy that differs though the PR does not list the
  * file (the checkout is on an older base commit) is not sent: the base
  * branch's text stands.
  *
@@ -53,8 +53,9 @@ export const CHANGED_BY_PR = ' (changed by this pull request; unreviewed)';
 export const NOT_IN_BASE =
   ' (not in the base branch, so added or changed by this pull request; unreviewed)';
 const REMOVED_BY_PR = 'This pull request removes or empties this file.';
-const DIFF_NOTE =
-  'Only the lines this pull request changes are shown, as a diff (- before, + after). The rest of the file is as in the base branch.\n';
+const CHANGES_NOTE =
+  'Only the lines this pull request adds or removes are shown, not the whole file. ' +
+  'If this ends with "cut to fit", there are more changes than shown.';
 /** Room kept for the PR's copy, which would otherwise be the first thing cut. */
 const PR_COPY_ROOM = 3_000;
 /** A file kept in Git LFS comes back from the API as this pointer, not its text. */
@@ -63,6 +64,8 @@ const LFS_POINTER = 'version https://git-lfs.github.com/spec/';
 export interface RequirementsSource {
   label: string;
   text: string;
+  /** Sent in place of `text` when that does not fit whole and this is shorter. */
+  changes?: string;
   /** Characters of the cap that earlier sources must leave for this one. */
   reserve?: number;
 }
@@ -214,11 +217,8 @@ export function requirementSources(opts: {
             `requirements-file ${relative} differs from the base branch, but this pull request does not change it; using the base branch's version.`
           );
         } else if (baseText && change) {
-          const copyLabel = label + CHANGED_BY_PR;
-          const copy = prCopyText(copyLabel, text, change);
-          if (copy) {
-            prCopy = { label: copyLabel, text: copy, reserve: PR_COPY_ROOM };
-          } else {
+          prCopy = prCopySource(label + CHANGED_BY_PR, text, change);
+          if (!prCopy) {
             core.warning(
               `This pull request changes requirements-file ${relative}, but its copy is not in the checkout, so only the base branch's version is sent.`
             );
@@ -258,18 +258,38 @@ export function requirementSources(opts: {
 }
 
 /**
- * What to send as the PR's copy: its text (undefined when the checkout does not
- * have it, as with a sparse checkout), the diff when the text does not fit in
- * the room kept for it, or undefined when there is neither.
+ * The PR's copy, or undefined when it is in neither the checkout (a sparse
+ * one, say) nor GitHub's answer.
  */
-function prCopyText(
+function prCopySource(
   label: string,
   text: string | undefined,
   change: Pick<ChangedFile, 'status' | 'patch'>
-): string | undefined {
-  if (change.status === 'removed' || text === '') return REMOVED_BY_PR;
-  if (text && block(label, text).length <= PR_COPY_ROOM) return text;
-  return change.patch ? DIFF_NOTE + change.patch : text;
+): RequirementsSource | undefined {
+  const source = { label, reserve: PR_COPY_ROOM };
+  if (change.status === 'removed' || text === '') return { ...source, text: REMOVED_BY_PR };
+  const changes = change.patch ? changedLines(change.patch) : undefined;
+  if (!text) return changes ? { ...source, text: changes } : undefined;
+  return { ...source, text, changes };
+}
+
+/** A diff's added lines, then its removed ones: a cut takes the old rules first. */
+function changedLines(patch: string): string {
+  const lines = patch.split(/\r?\n/);
+  const starting = (sign: string) =>
+    lines
+      .filter((l) => l.startsWith(sign) && l.slice(1).trim())
+      .map((l) => l.slice(1))
+      .join('\n');
+  const added = starting('+');
+  const removed = starting('-');
+  return [
+    CHANGES_NOTE,
+    added && `New lines, or lines with new text:\n${added}`,
+    removed && `Removed lines, or the old text of changed ones:\n${removed}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 function block(label: string, text: string): string {
@@ -283,7 +303,7 @@ function block(label: string, text: string): string {
  */
 export function assembleRequirements(sources: RequirementsSource[]): {
   text?: string;
-  /** Sources kept in part. */
+  /** What was sent of the sources that did not fit whole. */
   shortened: string[];
   /** Sources with no room left at all. */
   leftOut: string[];
@@ -295,10 +315,16 @@ export function assembleRequirements(sources: RequirementsSource[]): {
   // A source shorter than its reserve needs only its own length.
   const reserved = (s: RequirementsSource) =>
     Math.min(s.reserve ?? 0, block(s.label, s.text).length + 1);
-  for (const [i, { label, text }] of sources.entries()) {
+  for (const [i, source] of sources.entries()) {
+    const { label } = source;
     const sep = blocks.length > 0 ? 1 : 0;
     const later = sources.slice(i + 1).reduce((sum, s) => sum + reserved(s), 0);
     const room = MAX_REQUIREMENTS - used - sep - later;
+    let text = source.text;
+    if (source.changes && source.changes.length < text.length && block(label, text).length > room) {
+      text = source.changes;
+      shortened.push(`${label}: only the changed lines are sent`);
+    }
     const full = block(label, text);
     if (full.length <= room) {
       blocks.push(full);

@@ -115,48 +115,86 @@ describe('requirements (GC-246)', () => {
     });
   });
 
-  describe("the pull request's copy of a long or missing file (GC-450)", () => {
-    const patch =
-      '@@ -80,3 +80,3 @@\n rule 79\n-Refund window: 30 days\n+Refund window: 60 days\n rule 81';
-    const longFile = (window: string) =>
-      Array.from({ length: 150 }, (_, i) =>
-        i === 80 ? `Refund window: ${window}` : `rule ${i}: something the product does`
-      ).join('\n');
-    const build = (status: 'modified' | 'removed', withPatch?: string) =>
+  describe("the pull request's copy of a long or missing file (GC-450, GC-462)", () => {
+    const rules = (count: number, edited: (i: number) => boolean) =>
+      Array.from(
+        { length: count },
+        (_, i) => `Rule ${i}: ${edited(i) ? 'NEW' : 'old'} text about what the product should do.`
+      );
+    // As GitHub sends it: one hunk a changed line, with the context left out.
+    const patchOf = (count: number, edited: (i: number) => boolean) =>
+      rules(count, () => false)
+        .map((old, i) =>
+          edited(i)
+            ? `@@ -${i + 1} +${i + 1} @@\n-${old}\n+${rules(count, edited)[i]}\n\\ No newline at end of file`
+            : ''
+        )
+        .filter(Boolean)
+        .join('\n');
+    const build = (
+      count: number,
+      edited: (i: number) => boolean,
+      change: { status?: 'modified' | 'removed'; patch?: string } = {}
+    ) =>
       buildRequirements({
         workDir,
         requirementsFile: 'req.md',
-        changedFiles: [{ filename: 'req.md', status, patch: withPatch }],
-        base: { text: longFile('30 days') },
-      });
+        changedFiles: [
+          { filename: 'req.md', status: 'modified', patch: patchOf(count, edited), ...change },
+        ],
+        base: { text: rules(count, () => false).join('\n') },
+      })!;
+    const newRules = (text: string) => (text.match(/NEW text/g) ?? []).length;
 
-    it('sends the diff, so an edit deep in a long file arrives', () => {
-      write('req.md', longFile('60 days'));
-      const text = build('modified', patch)!;
-      expect(text).toContain('+Refund window: 60 days');
-      expect(text).toContain('Only the lines this pull request changes are shown');
+    it('sends the whole copy when it fits, also when it is over the room kept for it', () => {
+      const all = () => true;
+      write('req.md', rules(60, all).join('\n'));
+      const text = build(60, all);
+      expect(rules(60, all).join('\n').length).toBeGreaterThan(3_000);
+      expect(newRules(text)).toBe(60);
+      expect(text).not.toContain('Only the lines');
+    });
+
+    it.each([
+      ['one edit deep in the file', 150, (i: number) => i === 140, 1],
+      ['many edits', 180, (i: number) => i % 10 === 0, 18],
+    ])('sends every new line of %s when the copy does not fit', (_name, count, edited, n) => {
+      write('req.md', rules(count, edited).join('\n'));
+      const text = build(count, edited);
       expect(text.length).toBeLessThanOrEqual(MAX_REQUIREMENTS);
+      expect(newRules(text)).toBe(n);
+      expect(text).toContain('Only the lines this pull request adds or removes are shown');
+      expect(text).not.toContain('No newline');
+    });
+
+    it('cuts old lines before new ones, and marks the cut', () => {
+      const edited = (i: number) => i < 45;
+      write('req.md', rules(200, edited).join('\n'));
+      const text = build(200, edited);
+      expect(newRules(text)).toBeGreaterThan(38);
+      expect(text).toContain('… (cut to fit)');
     });
 
     it('sends the start of the copy when GitHub gives no diff', () => {
-      write('req.md', longFile('60 days'));
-      expect(build('modified')).toContain(CHANGED_BY_PR);
+      write('req.md', rules(200, (i) => i === 0).join('\n'));
+      expect(newRules(build(200, (i) => i === 0, { patch: undefined }))).toBe(1);
     });
 
     it('does not say the PR removes a file that is only missing from the checkout', () => {
-      const text = build('modified', patch)!;
+      const edited = (i: number) => i === 3;
+      const text = build(5, edited);
       expect(text).not.toContain('removes or empties');
-      expect(text).toContain('+Refund window: 60 days');
+      expect(newRules(text)).toBe(1);
 
-      const withoutDiff = build('modified')!;
-      expect(withoutDiff).not.toContain(CHANGED_BY_PR);
+      expect(build(5, edited, { patch: undefined })).not.toContain(CHANGED_BY_PR);
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not in the checkout'));
     });
 
     it('says so when the PR does remove it, or empties it', () => {
-      expect(build('removed', patch)).toContain('removes or empties');
+      const none = () => false;
+      expect(build(5, none, { status: 'removed' })).toContain('removes or empties');
       write('req.md', '\n');
-      expect(build('modified', patch)).toContain('removes or empties');
+      expect(build(5, none, { patch: '-x' })).toContain('removes or empties');
     });
   });
 
