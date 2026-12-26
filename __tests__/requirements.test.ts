@@ -19,6 +19,9 @@ import {
 jest.mock('@actions/core');
 jest.mock('@actions/github');
 
+const changes = (...filenames: string[]) =>
+  filenames.map((filename) => ({ filename, status: 'modified' as const }));
+
 describe('requirements (GC-246)', () => {
   let workDir: string;
 
@@ -58,7 +61,11 @@ describe('requirements (GC-246)', () => {
         workDir,
         requirementsFile: './.greenci/requirements.md',
         journeys: 'Sign in',
-        changedFiles: ['src/app.ts', '.greenci/requirements.md', '.github/workflows/e2e.yml'],
+        changedFiles: changes(
+          'src/app.ts',
+          '.greenci/requirements.md',
+          '.github/workflows/e2e.yml'
+        ),
       });
       expect(sources.map((s) => s.label)).toEqual([
         'Requirements file: .greenci/requirements.md' + CHANGED_BY_PR,
@@ -72,7 +79,7 @@ describe('requirements (GC-246)', () => {
         workDir,
         requirementsFile: 'req.md',
         journeys: 'Sign in',
-        changedFiles: ['src/app.ts', 'docs/req.md'],
+        changedFiles: changes('src/app.ts', 'docs/req.md'),
       });
       expect(sources.map((s) => s.label)).toEqual(['Requirements file: req.md', JOURNEYS_LABEL]);
     });
@@ -108,6 +115,51 @@ describe('requirements (GC-246)', () => {
     });
   });
 
+  describe("the pull request's copy of a long or missing file (GC-450)", () => {
+    const patch =
+      '@@ -80,3 +80,3 @@\n rule 79\n-Refund window: 30 days\n+Refund window: 60 days\n rule 81';
+    const longFile = (window: string) =>
+      Array.from({ length: 150 }, (_, i) =>
+        i === 80 ? `Refund window: ${window}` : `rule ${i}: something the product does`
+      ).join('\n');
+    const build = (status: 'modified' | 'removed', withPatch?: string) =>
+      buildRequirements({
+        workDir,
+        requirementsFile: 'req.md',
+        changedFiles: [{ filename: 'req.md', status, patch: withPatch }],
+        base: { text: longFile('30 days') },
+      });
+
+    it('sends the diff, so an edit deep in a long file arrives', () => {
+      write('req.md', longFile('60 days'));
+      const text = build('modified', patch)!;
+      expect(text).toContain('+Refund window: 60 days');
+      expect(text).toContain('Only the lines this pull request changes are shown');
+      expect(text.length).toBeLessThanOrEqual(MAX_REQUIREMENTS);
+    });
+
+    it('sends the start of the copy when GitHub gives no diff', () => {
+      write('req.md', longFile('60 days'));
+      expect(build('modified')).toContain(CHANGED_BY_PR);
+    });
+
+    it('does not say the PR removes a file that is only missing from the checkout', () => {
+      const text = build('modified', patch)!;
+      expect(text).not.toContain('removes or empties');
+      expect(text).toContain('+Refund window: 60 days');
+
+      const withoutDiff = build('modified')!;
+      expect(withoutDiff).not.toContain(CHANGED_BY_PR);
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not in the checkout'));
+    });
+
+    it('says so when the PR does remove it, or empties it', () => {
+      expect(build('removed', patch)).toContain('removes or empties');
+      write('req.md', '\n');
+      expect(build('modified', patch)).toContain('removes or empties');
+    });
+  });
+
   describe('requirementSources with the base commit (GC-286)', () => {
     const FILE = 'Requirements file: req.md';
 
@@ -117,7 +169,7 @@ describe('requirements (GC-246)', () => {
         workDir,
         requirementsFile: 'req.md',
         // A changed path alone no longer labels it: the text is what counts.
-        changedFiles: ['req.md'],
+        changedFiles: changes('req.md'),
         base: { text: 'Refunds need a reason.\nAdmins only.' },
       });
       expect(sources).toEqual([{ label: FILE, text: 'Refunds need a reason.\nAdmins only.' }]);
@@ -130,7 +182,7 @@ describe('requirements (GC-246)', () => {
         requirementsFile: 'req.md',
         journeys: 'Sign in',
         pr: { title: 'Refunds' },
-        changedFiles: ['req.md'],
+        changedFiles: changes('req.md'),
         base: { text: 'Refunds need a reason.' },
       });
       expect(sources).toEqual([
@@ -151,7 +203,7 @@ describe('requirements (GC-246)', () => {
       const sources = requirementSources({
         workDir,
         requirementsFile: 'req.md',
-        changedFiles: ['src/app.ts'],
+        changedFiles: changes('src/app.ts'),
         base: { text: 'Refunds need a reason.' },
       });
       expect(sources).toEqual([{ label: FILE, text: 'Refunds need a reason.' }]);
@@ -161,7 +213,7 @@ describe('requirements (GC-246)', () => {
       write('req.md', 'Anything goes.');
       const opts = { workDir, requirementsFile: 'req.md', base: {} };
       const expected = [{ label: FILE + NOT_IN_BASE, text: 'Anything goes.' }];
-      expect(requirementSources({ ...opts, changedFiles: ['req.md'] })).toEqual(expected);
+      expect(requirementSources({ ...opts, changedFiles: changes('req.md') })).toEqual(expected);
       expect(core.warning).not.toHaveBeenCalled();
       expect(requirementSources(opts)).toEqual(expected);
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not in the repository'));
@@ -171,7 +223,7 @@ describe('requirements (GC-246)', () => {
       const sources = requirementSources({
         workDir,
         requirementsFile: 'req.md',
-        changedFiles: ['req.md'],
+        changedFiles: [{ filename: 'req.md', status: 'removed' }],
         base: { text: 'A rule.' },
       });
       expect(sources).toEqual([
@@ -187,7 +239,7 @@ describe('requirements (GC-246)', () => {
     it('sees a change to the file a symlink points at', () => {
       write('docs/rules.md', 'New rule.');
       fs.symlinkSync('docs/rules.md', path.join(workDir, 'req.md'));
-      const opts = { workDir, requirementsFile: 'req.md', changedFiles: ['docs/rules.md'] };
+      const opts = { workDir, requirementsFile: 'req.md', changedFiles: changes('docs/rules.md') };
       const labels = (base?: { text: string }) =>
         requirementSources({ ...opts, base }).map((s) => s.label);
       expect(labels({ text: 'Old rule.' })).toEqual([FILE, FILE + CHANGED_BY_PR]);
@@ -199,7 +251,7 @@ describe('requirements (GC-246)', () => {
       const sources = requirementSources({
         workDir,
         requirementsFile: 'req.md',
-        changedFiles: ['req.md'],
+        changedFiles: changes('req.md'),
         base: { text: 'o'.repeat(9_000) },
       });
       const { text, leftOut } = assembleRequirements(sources);
@@ -214,7 +266,7 @@ describe('requirements (GC-246)', () => {
       const sources = requirementSources({
         workDir,
         requirementsFile: 'req.md',
-        changedFiles: ['req.md'],
+        changedFiles: changes('req.md'),
         base: undefined,
       });
       expect(sources).toEqual([{ label: FILE + CHANGED_BY_PR, text: 'A rule.' }]);

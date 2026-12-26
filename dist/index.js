@@ -35850,7 +35850,7 @@ async function run() {
                 requirementsFile: config.requirementsFile,
                 journeys: config.journeys,
                 pr: config.prDescription ? { title: prContext.title, body: prContext.body } : undefined,
-                changedFiles: allFiles.map((f) => f.filename),
+                changedFiles: allFiles,
                 base: await (0, requirements_1.readBaseRequirementsFile)(token, prContext, workDir, config.requirementsFile),
             });
             // 4. Generate and run tests
@@ -38237,7 +38237,8 @@ const bootstrap_context_1 = __nccwpck_require__(4383);
  * rules its own tests are checked against. So the requirements file is read
  * as the base branch has it (GitHub's contents API), and the PR's copy, when
  * the PR changes the file, is sent as a separate block labelled unreviewed,
- * like the PR description. A copy that differs though the PR does not list the
+ * like the PR description. A copy too long for its room is sent as GitHub's
+ * diff of it, so that an edit far down the file is not cut off. A copy that differs though the PR does not list the
  * file (the checkout is on an older base commit) is not sent: the base
  * branch's text stands.
  *
@@ -38264,6 +38265,7 @@ exports.CHANGED_BY_PR = ' (changed by this pull request; unreviewed)';
 /** Contains CHANGED_BY_PR's words: the prompts treat both the same. */
 exports.NOT_IN_BASE = ' (not in the base branch, so added or changed by this pull request; unreviewed)';
 const REMOVED_BY_PR = 'This pull request removes or empties this file.';
+const DIFF_NOTE = 'Only the lines this pull request changes are shown, as a diff (- before, + after). The rest of the file is as in the base branch.\n';
 /** Room kept for the PR's copy, which would otherwise be the first thing cut. */
 const PR_COPY_ROOM = 3000;
 /** A file kept in Git LFS comes back from the API as this pointer, not its text. */
@@ -38371,14 +38373,14 @@ async function readBaseRequirementsFile(token, pr, workDir, file) {
  */
 function requirementSources(opts) {
     const sources = [];
-    const changed = new Set((opts.changedFiles ?? []).map((f) => path.posix.normalize(f)));
+    const changed = new Map((opts.changedFiles ?? []).map((f) => [path.posix.normalize(f.filename), f]));
     const file = opts.requirementsFile?.trim();
     let prCopy;
     if (file) {
         const relative = repoPath(opts.workDir, file);
         // The label is the workflow author's path; keep it on one line.
         const label = `Requirements file: ${relative.replace(/[\r\n]+/g, ' ')}`;
-        const changedByPr = changed.has(relative) || changed.has(realRepoPath(opts.workDir, file));
+        const change = changed.get(relative) ?? changed.get(realRepoPath(opts.workDir, file));
         if (opts.base) {
             const baseText = opts.base.text?.trim();
             const text = readRequirementsFile(opts.workDir, file, Boolean(baseText))?.trim();
@@ -38387,18 +38389,21 @@ function requirementSources(opts) {
             // Line endings aside: a Windows checkout may have turned LF into CRLF.
             const lf = (t) => t?.replace(/\r\n/g, '\n') ?? '';
             if (lf(text) !== lf(baseText)) {
-                if (baseText && !changedByPr) {
+                if (baseText && !change) {
                     core.info(`requirements-file ${relative} differs from the base branch, but this pull request does not change it; using the base branch's version.`);
                 }
-                else if (baseText) {
-                    prCopy = {
-                        label: label + exports.CHANGED_BY_PR,
-                        text: text || REMOVED_BY_PR,
-                        reserve: PR_COPY_ROOM,
-                    };
+                else if (baseText && change) {
+                    const copyLabel = label + exports.CHANGED_BY_PR;
+                    const copy = prCopyText(copyLabel, text, change);
+                    if (copy) {
+                        prCopy = { label: copyLabel, text: copy, reserve: PR_COPY_ROOM };
+                    }
+                    else {
+                        core.warning(`This pull request changes requirements-file ${relative}, but its copy is not in the checkout, so only the base branch's version is sent.`);
+                    }
                 }
                 else if (text) {
-                    if (!changedByPr) {
+                    if (!change) {
                         core.warning(`requirements-file ${relative} is not in the repository at the base branch, so it is sent as unreviewed. ` +
                             'Set the path as it is in the repository, not a path another step created.');
                     }
@@ -38409,12 +38414,12 @@ function requirementSources(opts) {
         else {
             const text = readRequirementsFile(opts.workDir, file)?.trim();
             if (text)
-                sources.push({ label: label + (changedByPr ? exports.CHANGED_BY_PR : ''), text });
+                sources.push({ label: label + (change ? exports.CHANGED_BY_PR : ''), text });
         }
     }
     const journeys = (0, bootstrap_context_1.parseJourneys)(opts.journeys ?? '').join('\n');
     // Which workflow file holds the input is not known here: a change to any counts.
-    const workflowChanged = [...changed].some((f) => f.startsWith('.github/workflows/'));
+    const workflowChanged = [...changed.keys()].some((f) => f.startsWith('.github/workflows/'));
     if (journeys) {
         sources.push({
             label: exports.JOURNEYS_LABEL + (workflowChanged ? exports.CHANGED_BY_PR : ''),
@@ -38431,6 +38436,18 @@ function requirementSources(opts) {
             sources.push({ label: exports.PR_DESCRIPTION_LABEL, text });
     }
     return sources;
+}
+/**
+ * What to send as the PR's copy: its text (undefined when the checkout does not
+ * have it, as with a sparse checkout), the diff when the text does not fit in
+ * the room kept for it, or undefined when there is neither.
+ */
+function prCopyText(label, text, change) {
+    if (change.status === 'removed' || text === '')
+        return REMOVED_BY_PR;
+    if (text && block(label, text).length <= PR_COPY_ROOM)
+        return text;
+    return change.patch ? DIFF_NOTE + change.patch : text;
 }
 function block(label, text) {
     return `### ${label}\n` + (0, prompts_1.fenced)(text);
