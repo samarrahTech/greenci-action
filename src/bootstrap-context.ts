@@ -15,8 +15,11 @@ export function parseJourneys(input: string): string[] {
   return (
     input
       .split('\n')
-      // A list marker ("- ", "* ", "1. ", "2) "), not a leading number: "2FA sign-in" keeps its 2.
-      .map((line) => line.replace(/^\s*(?:[-*]\s*|\d+[.)]\s+)/, '').trim())
+      // List markers ("- ", "* ", "1. ", "2) ", also nested), not text that starts like one:
+      // "2FA sign-in", "-5% off" and "**Checkout**" stay whole. A line of only markers is dropped.
+      .map((line) =>
+        line.replace(/^\s*(?:(?:[-*]+|\d+[.)])(?:\s+|$)|(?:-|\d+[.)])(?=[A-Za-z]))+/, '').trim()
+      )
       .filter(Boolean)
   );
 }

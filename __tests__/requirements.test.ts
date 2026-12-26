@@ -129,8 +129,7 @@ describe('requirements (GC-246)', () => {
         requirementsFile: 'req.md',
         journeys: 'Sign in',
         pr: { title: 'Refunds' },
-        // Not in the changed files (a repointed symlink, a PR past the list cap).
-        changedFiles: [],
+        changedFiles: ['req.md'],
         base: { text: 'Refunds need a reason.' },
       });
       expect(sources).toEqual([
@@ -141,11 +140,26 @@ describe('requirements (GC-246)', () => {
       ]);
     });
 
-    it('labels a file the base commit does not have as unreviewed only', () => {
+    it("sends only the base commit's text when the PR does not change the file", () => {
+      // The checkout is on another base commit, or the PR repoints a symlink.
+      write('req.md', 'Refunds need two reasons.');
+      const sources = requirementSources({
+        workDir,
+        requirementsFile: 'req.md',
+        changedFiles: ['src/app.ts'],
+        base: { text: 'Refunds need a reason.' },
+      });
+      expect(sources).toEqual([{ label: FILE, text: 'Refunds need a reason.' }]);
+    });
+
+    it('labels a file the base commit does not have as unreviewed, with a warning unless the PR adds it', () => {
       write('req.md', 'Anything goes.');
-      expect(requirementSources({ workDir, requirementsFile: 'req.md', base: {} })).toEqual([
-        { label: FILE + CHANGED_BY_PR, text: 'Anything goes.' },
-      ]);
+      const opts = { workDir, requirementsFile: 'req.md', base: {} };
+      const expected = [{ label: FILE + CHANGED_BY_PR, text: 'Anything goes.' }];
+      expect(requirementSources({ ...opts, changedFiles: ['req.md'] })).toEqual(expected);
+      expect(core.warning).not.toHaveBeenCalled();
+      expect(requirementSources(opts)).toEqual(expected);
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not in the repository'));
     });
 
     it("keeps the base commit's file, without a warning, when the PR deletes it", () => {

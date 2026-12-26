@@ -37,6 +37,20 @@ describe('parseJourneys', () => {
   });
 });
 
+describe('parseJourneys markers', () => {
+  it.each([
+    ['-5% off', ['-5% off']],
+    ['**Checkout** flow', ['**Checkout** flow']],
+    ['- 1. Sign in', ['Sign in']],
+    ['1.Sign in', ['Sign in']],
+    ['-Sign in', ['Sign in']],
+    ['---', []],
+    ['1.', []],
+  ])('parses %j', (line, expected) => {
+    expect(parseJourneys(line)).toEqual(expected);
+  });
+});
+
 describe('collectPaths', () => {
   it('always includes the root and extracts mentioned paths', () => {
     const paths = collectPaths([

@@ -20,9 +20,10 @@ import { parseJourneys } from './bootstrap-context';
  * the workflow file that holds `journeys`; otherwise a PR could rewrite the
  * rules its own tests are checked against. So the requirements file is read
  * as the base commit has it (GitHub's contents API), and the PR's copy, when
- * its text differs, is sent as a separate block labelled unreviewed, like the
- * PR description. Comparing text, not changed paths, also covers a symlink
- * the PR repoints and a PR too big for the changed-files list.
+ * the PR changes the file, is sent as a separate block labelled unreviewed,
+ * like the PR description. A copy that differs though the PR does not list the
+ * file (the checkout is on another base commit, or the PR repoints a symlink)
+ * is not sent: the base commit's text stands.
  *
  * Accepted limits:
  * - When the base version cannot be fetched (API error, a file over 1 MB),
@@ -176,7 +177,20 @@ export function requirementSources(opts: {
       if (baseText) sources.push({ label, text: baseText });
       // Line endings aside: a Windows checkout may have turned LF into CRLF.
       const lf = (t?: string) => t?.replace(/\r\n/g, '\n');
-      if (text && lf(text) !== lf(baseText)) prCopy = { label: label + CHANGED_BY_PR, text };
+      const differs = text && lf(text) !== lf(baseText);
+      if (differs && baseText && !changed.has(relative)) {
+        core.info(
+          `requirements-file ${relative} differs from the base commit, but this pull request does not change it; using the base commit's version.`
+        );
+      } else if (differs) {
+        if (!baseText && !changed.has(relative)) {
+          core.warning(
+            `requirements-file ${relative} is not in the repository at the base commit, so it is sent as unreviewed. ` +
+              'Set the path as it is in the repository, not a path another step created.'
+          );
+        }
+        prCopy = { label: label + CHANGED_BY_PR, text };
+      }
     } else {
       const text = readRequirementsFile(opts.workDir, file)?.trim();
       if (text) sources.push({ label: label + (changed.has(relative) ? CHANGED_BY_PR : ''), text });
