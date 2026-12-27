@@ -13,6 +13,7 @@ Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x rele
 - BYO-LLM self-heal prompts now list the changed files, routes, components and API endpoints, as the hosted healer does.
 
 ### Fixed
+- **A pull request from a fork no longer gets its tests committed to your own repository.** When such a run had a write token (`pull_request_target`, or a private repository that sends write tokens to fork runs), GreenCI committed to the branch of the same name in the base repository, which could be `main`. It now commits nothing, and says so in the log and in the pull request comment.
 - A self-heal whose file could not be written (its path failed the test-dir checks) no longer counts as healed. The healer reran the old file and, if that passed, reported and committed a heal that never reached disk; it now stops healing that test and reports the failure.
 - A journey that starts with a number, such as "2FA sign-in", keeps it. Only list markers ("- ", "1. ", "2) ") are stripped.
 

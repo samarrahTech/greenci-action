@@ -23,7 +23,7 @@ import { getPRContext, getChangedFiles, filterTestableFiles } from '../src/diff-
 import { buildChangeContext } from '../src/context-builder';
 import { createLLMClient } from '../src/llm-client';
 import { generateAndRunTests, runExistingSuite } from '../src/test-generator';
-import { commitTests } from '../src/git-ops';
+import { commitTests, forkCommitSkip } from '../src/git-ops';
 import { postReport } from '../src/pr-reporter';
 import { runMigration, buildMigrationReportBody } from '../src/migrator';
 import { runConvertedSpecs } from '../src/migration-verifier';
@@ -53,6 +53,7 @@ const mockPRContext = {
   baseRef: 'main',
   headSha: 'head',
   branch: 'feature',
+  headRepo: 'owner/repo',
 };
 
 describe('index (run)', () => {
@@ -210,6 +211,28 @@ describe('index (run)', () => {
       expect.any(String),
       // The heal needs the same client generate uses.
       (createLLMClient as jest.Mock).mock.results[0].value
+    );
+  });
+
+  it('says in the report that a fork got no commit', async () => {
+    (forkCommitSkip as jest.Mock).mockReturnValueOnce('not committed: fork');
+    await executeRun();
+    expect((postReport as jest.Mock).mock.calls[0][2].commitSkipped).toBe('not committed: fork');
+  });
+
+  it('says in the migration report that a fork got no commit', async () => {
+    (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, mode: 'migrate' });
+    (runMigration as jest.Mock).mockResolvedValue({
+      converted: 1,
+      files: [{ status: 'converted', target: 'e2e/test.spec.ts' }],
+    });
+    (github.getOctokit as jest.Mock) = jest.fn().mockReturnValue({
+      rest: { issues: { createComment: jest.fn().mockResolvedValue({}) } },
+    });
+    (forkCommitSkip as jest.Mock).mockReturnValueOnce('not committed: fork');
+    await executeRun();
+    expect(buildMigrationReportBody).toHaveBeenCalledWith(
+      expect.objectContaining({ commitSkipped: 'not committed: fork' })
     );
   });
 

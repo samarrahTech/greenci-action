@@ -11,6 +11,7 @@ const prContext: PRContext = {
   baseSha: 'base',
   baseRef: 'main',
   headSha: 'abc123def456',
+  headRepo: 'owner/repo',
   branch: 'feature/login',
 };
 

@@ -74,9 +74,9 @@ jobs:
 > own credentials from the environment the tests run in, but that does not make
 > `pull_request_target` safe for this workflow.
 >
-> Fork PRs get a read-only token, so `auto-commit` (default `true`) cannot push
-> to them. Set `auto-commit: false` for fork runs, or restrict the workflow to
-> branches in your own repository.
+> GreenCI does not commit to a pull request from a fork, whatever `auto-commit`
+> says. Such a run also gets a read-only token and no secrets by default, so
+> restrict the workflow to branches in your own repository.
 
 ## Inputs
 

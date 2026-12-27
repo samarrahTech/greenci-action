@@ -26,6 +26,7 @@ export function getPRContext(): PRContext {
     baseRef: pr.base.ref,
     headSha: pr.head.sha,
     branch: pr.head.ref,
+    headRepo: pr.head.repo?.full_name ?? '',
     title: pr.title,
     body: pr.body,
   };

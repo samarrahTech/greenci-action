@@ -5,7 +5,7 @@ import { getPRContext, getChangedFiles, filterTestableFiles } from './diff-parse
 import { buildChangeContext } from './context-builder';
 import { createLLMClient } from './llm-client';
 import { generateAndRunTests, runExistingSuite, type RunState } from './test-generator';
-import { commitTests } from './git-ops';
+import { commitTests, forkCommitSkip } from './git-ops';
 import { postReport } from './pr-reporter';
 import { runMigration, buildMigrationReportBody } from './migrator';
 import { runConvertedSpecs } from './migration-verifier';
@@ -77,6 +77,7 @@ async function run(): Promise<void> {
           .filter((f) => f.status !== 'failed')
           .map((f) => `${workDir}/${f.target}`);
         await commitTests(token, prContext, convertedPaths, workDir);
+        report.commitSkipped = forkCommitSkip(prContext);
       }
 
       // Post migration report as PR comment
@@ -189,6 +190,7 @@ async function run(): Promise<void> {
       core.info(`Attempting to commit ${passingFiles.length} file(s): ${passingFiles.join(', ')}`);
       const committed = await commitTests(token, prContext, passingFiles, workDir);
       report.committedFiles = committed;
+      report.commitSkipped = forkCommitSkip(prContext);
     }
 
     // 6. Post PR comment
