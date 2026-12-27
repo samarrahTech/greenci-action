@@ -5,17 +5,18 @@ import { ActionConfig, ILLMClient, MigrationReport, MigrationResult } from './ty
 import { scanCypressDirectory, parseCypressFile } from './cypress-parser';
 import { convertCypressToPlaywright } from './playwright-converter';
 import { buildMigrationReportBody } from './migration-reporter';
+import { assertSafeToWrite, isInsideRoot } from './safe-paths';
 
 /**
- * `mayReplace` is asked about each target file that already exists, by its path
- * from `workDir`. On false the file stays as it is and its Cypress test is
- * reported as skipped (GC-354).
+ * A target file that already exists is never replaced, whoever wrote it: its
+ * Cypress test is reported as skipped. Git cannot tell GreenCI's own file from
+ * one that somebody edited since (an amended commit keeps GreenCI's message).
+ * So a Cypress test that changes after its conversion is not converted again.
  */
 export async function runMigration(
   config: ActionConfig,
   llmClient: ILLMClient,
-  workDir: string,
-  mayReplace: (target: string) => Promise<boolean>
+  workDir: string
 ): Promise<MigrationReport> {
   const startTime = Date.now();
   const cypressDir = path.resolve(workDir, config.cypressDir);
@@ -45,22 +46,14 @@ export async function runMigration(
 
   for (const filePath of cypressFiles) {
     core.info(`🔄 Converting: ${path.relative(workDir, filePath)}`);
-    const result = await convertFile(
-      filePath,
-      cypressDir,
-      targetDir,
-      config,
-      llmClient,
-      workDir,
-      mayReplace
-    );
+    const result = await convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir);
     results.push(result);
 
     const icon =
       result.status === 'converted' ? '✅' : result.status === 'needs-review' ? '⚠️' : '❌';
     core.info(
       result.status === 'skipped'
-        ? `  ⏭️ skipped: ${result.target} already exists and GreenCI did not write it`
+        ? `  ⏭️ skipped: ${result.target} already exists`
         : `  ${icon} ${result.status} (confidence: ${Math.round(result.confidence * 100)}%)`
     );
   }
@@ -90,8 +83,7 @@ async function convertFile(
   targetDir: string,
   config: ActionConfig,
   llmClient: ILLMClient,
-  workDir: string,
-  mayReplace: (target: string) => Promise<boolean>
+  workDir: string
 ): Promise<MigrationResult> {
   const relativePath = path.relative(cypressDir, filePath);
   // Convert filename: *.cy.ts → *.spec.ts
@@ -103,7 +95,8 @@ async function convertFile(
   const target = path.relative(workDir, targetPath);
 
   try {
-    if (fs.existsSync(targetPath) && !(await mayReplace(target))) {
+    // lstat, so a dangling symlink counts as existing.
+    if (fs.lstatSync(targetPath, { throwIfNoEntry: false })) {
       return {
         source,
         target,
@@ -112,6 +105,15 @@ async function convertFile(
         notes: ['Target file already exists; left as it is'],
         confidence: 0,
       };
+    }
+
+    // The content goes to the LLM and into a commit, and the pull request can
+    // make this path a link to any file on the runner.
+    if (
+      fs.lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink() ||
+      !isInsideRoot(workDir, filePath)
+    ) {
+      throw new Error('it is a symbolic link or lies outside the repository');
     }
 
     const fileInfo = parseCypressFile(filePath);
@@ -145,6 +147,7 @@ async function convertFile(
 
     // Write converted file
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    assertSafeToWrite(targetDir, targetPath);
     fs.writeFileSync(targetPath, finalCode, 'utf-8');
 
     // Determine status

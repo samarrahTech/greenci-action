@@ -16,13 +16,15 @@ export async function postReport(
 
 /**
  * Post a report comment cut to fit GitHub's limit, or update the one an
- * earlier run posted (found by its marker). Returns the comment's URL.
+ * earlier run posted (found by its marker). With `keepEarlier`, an earlier
+ * comment stays as it is. Returns the comment's URL.
  */
 export async function postComment(
   token: string,
   prContext: PRContext,
   report: string,
-  marker: string
+  marker: string,
+  keepEarlier = false
 ): Promise<string> {
   const octokit = github.getOctokit(token);
   const body = fitComment(report);
@@ -37,6 +39,7 @@ export async function postComment(
   const existingComment = comments.find((c) => c.body?.includes(marker));
 
   if (existingComment) {
+    if (keepEarlier) return existingComment.html_url;
     const { data } = await octokit.rest.issues.updateComment({
       owner: prContext.owner,
       repo: prContext.repo,

@@ -238,7 +238,7 @@ export interface MigrationResult {
   source: string;
   target: string;
   code: string;
-  /** skipped: a file GreenCI did not write is already at the target; it was left alone. */
+  /** skipped: a file is already at the target; it was left alone. */
   status: 'converted' | 'needs-review' | 'failed' | 'skipped';
   notes: string[];
   confidence: number;
@@ -269,4 +269,6 @@ export interface MigrationReport {
   failed: number;
   files: MigrationResult[];
   duration: number;
+  /** Why the converted files could not be committed. */
+  commitError?: string;
 }

@@ -399,6 +399,19 @@ describe('postReport', () => {
       expect(sent.body.length).toBeLessThanOrEqual(65_000);
       expect(sent.body).toContain("cut to fit GitHub's comment size limit");
     });
+
+    it('leaves an earlier comment as it is on request, and posts when there is none', async () => {
+      const { listComments, updateComment, createComment } = mockOctokit.rest.issues;
+      updateComment.mockClear();
+      createComment.mockResolvedValue({ data: { html_url: 'new' } });
+      listComments.mockResolvedValue({
+        data: [{ id: 2, body: '<!-- m --> old', html_url: 'old' }],
+      });
+      expect(await postComment('t', prContext, '<!-- m --> new', '<!-- m -->', true)).toBe('old');
+      expect(updateComment).not.toHaveBeenCalled();
+      listComments.mockResolvedValue({ data: [] });
+      expect(await postComment('t', prContext, '<!-- m --> new', '<!-- m -->', true)).toBe('new');
+    });
   });
 
   describe('fitComment', () => {

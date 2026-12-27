@@ -5,42 +5,19 @@ import * as path from 'path';
 import { PRContext } from './types';
 import { gitBlobSha } from './dev-dependency';
 
-/** The whole message of every commit commitTests makes. */
-const TEST_COMMIT_MESSAGE = '🤖 GreenCI: Add AI-generated E2E tests';
-
 /**
- * True when the last commit that touched the file on the pull request's branch
- * is one of commitTests': GreenCI wrote it and nobody has changed it since.
- * False for a file somebody else wrote or edited, one that git does not have,
- * and whenever the API cannot say, because the caller replaces the file on true.
+ * Commits the files on top of the pull request's branch and returns their
+ * paths from `workDir`. With `onExisting`, only new files are committed: one
+ * that the branch already has is left out and passed to it. The check reads the
+ * commit that the new one is built on, and the ref moves only forward, so a file
+ * pushed while the run was going is not replaced.
  */
-export async function lastWrittenByGreenCI(
-  token: string,
-  prContext: PRContext,
-  filePath: string
-): Promise<boolean> {
-  try {
-    const { data } = await github.getOctokit(token).rest.repos.listCommits({
-      owner: prContext.owner,
-      repo: prContext.repo,
-      sha: prContext.headSha,
-      path: filePath.split(path.sep).join('/'),
-      per_page: 1,
-    });
-    return data[0]?.commit.message === TEST_COMMIT_MESSAGE;
-  } catch (err) {
-    core.warning(
-      `Could not check who last changed ${filePath} (${err instanceof Error ? err.message : err})`
-    );
-    return false;
-  }
-}
-
 export async function commitTests(
   token: string,
   prContext: PRContext,
   testFiles: string[],
-  workDir: string
+  workDir: string,
+  onExisting?: (relativePath: string) => void
 ): Promise<string[]> {
   if (testFiles.length === 0) {
     core.info('No test files to commit');
@@ -72,8 +49,12 @@ export async function commitTests(
       continue;
     }
 
-    const content = fs.readFileSync(filePath, 'utf-8');
     const relativePath = path.relative(workDir, filePath);
+    if (onExisting && (await existsAt(octokit, prContext, relativePath, ref.object.sha))) {
+      onExisting(relativePath);
+      continue;
+    }
+    const content = fs.readFileSync(filePath, 'utf-8');
 
     const { data: blob } = await octokit.rest.git.createBlob({
       owner: prContext.owner,
@@ -106,7 +87,7 @@ export async function commitTests(
   const { data: newCommit } = await octokit.rest.git.createCommit({
     owner: prContext.owner,
     repo: prContext.repo,
-    message: TEST_COMMIT_MESSAGE,
+    message: '🤖 GreenCI: Add AI-generated E2E tests',
     tree: tree.sha,
     parents: [ref.object.sha],
   });
@@ -121,6 +102,27 @@ export async function commitTests(
 
   core.info(`Committed ${committedFiles.length} test file(s) to ${prContext.branch}`);
   return committedFiles;
+}
+
+/** Throws when the API cannot say, because the caller writes the file on false. */
+async function existsAt(
+  octokit: ReturnType<typeof github.getOctokit>,
+  prContext: PRContext,
+  relativePath: string,
+  commitSha: string
+): Promise<boolean> {
+  try {
+    await octokit.rest.repos.getContent({
+      owner: prContext.owner,
+      repo: prContext.repo,
+      path: relativePath.split(path.sep).join('/'),
+      ref: commitSha,
+    });
+    return true;
+  } catch (err) {
+    if ((err as { status?: number }).status === 404) return false;
+    throw err;
+  }
 }
 
 /**

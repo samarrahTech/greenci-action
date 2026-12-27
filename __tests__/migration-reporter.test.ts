@@ -263,4 +263,11 @@ describe('buildMigrationReportBody', () => {
     expect(body).toContain('⏭️ skipped | — |');
     expect(body).toContain('- `e2e/login.spec.ts` (from `cypress/login.cy.ts`)');
   });
+
+  it('says when nothing could be committed, and why', () => {
+    expect(buildMigrationReportBody(baseReport)).not.toContain('Nothing was committed');
+    const body = buildMigrationReportBody({ ...baseReport, commitError: 'Not\naccessible' });
+    expect(body).toContain('**Nothing was committed.**');
+    expect(body).toContain('Error: Not accessible\n\n');
+  });
 });

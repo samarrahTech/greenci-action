@@ -22,7 +22,7 @@ import { getPRContext, getChangedFiles, filterTestableFiles } from '../src/diff-
 import { buildChangeContext } from '../src/context-builder';
 import { createLLMClient } from '../src/llm-client';
 import { generateAndRunTests, runExistingSuite } from '../src/test-generator';
-import { commitTests, lastWrittenByGreenCI } from '../src/git-ops';
+import { commitTests } from '../src/git-ops';
 import { postComment, postReport } from '../src/pr-reporter';
 import { runMigration, buildMigrationReportBody } from '../src/migrator';
 import { runConvertedSpecs } from '../src/migration-verifier';
@@ -241,27 +241,52 @@ describe('index (run)', () => {
           expect.stringMatching(/\/e2e\/a\.spec\.ts$/),
           expect.stringMatching(/\/e2e\/b\.spec\.ts$/),
         ],
-        expect.any(String)
+        expect.any(String),
+        expect.any(Function)
       );
     });
 
-    it('asks git who wrote an existing target, and never replaces one without a PR', async () => {
-      (runMigration as jest.Mock).mockResolvedValue(migrated([]));
-      (lastWrittenByGreenCI as jest.Mock).mockResolvedValue(true);
-      await executeRun();
-      const mayReplace = (runMigration as jest.Mock).mock.calls[0][3];
-      expect(await mayReplace('e2e/a.spec.ts')).toBe(true);
-      expect(lastWrittenByGreenCI).toHaveBeenCalledWith(
-        'mock-token',
-        mockPRContext,
-        'e2e/a.spec.ts'
-      );
-
-      (getPRContext as jest.Mock).mockImplementationOnce(() => {
-        throw new Error('no PR');
+    it('reports a file that was pushed during the run as skipped', async () => {
+      const report = migrated([
+        { status: 'converted', target: 'e2e/a.spec.ts', run: { outcome: 'passed' } },
+        { status: 'needs-review', target: 'e2e/b.spec.ts', run: { outcome: 'passed' } },
+      ]);
+      (runMigration as jest.Mock).mockResolvedValue(report);
+      (commitTests as jest.Mock).mockImplementationOnce(async (_t, _p, _f, _w, onExisting) => {
+        onExisting('e2e/b.spec.ts');
+        return ['e2e/a.spec.ts'];
       });
       await executeRun();
-      expect(await (runMigration as jest.Mock).mock.calls[1][3]('e2e/a.spec.ts')).toBe(false);
+      expect(report).toMatchObject({ converted: 1, needsReview: 0 });
+      expect(report.files[1]).toMatchObject({ status: 'skipped' });
+      expect(core.setOutput).toHaveBeenCalledWith('tests-passed', '1');
+    });
+
+    it('still posts the report and sets the outputs when the commit fails', async () => {
+      const report = migrated([
+        { status: 'converted', target: 'e2e/a.spec.ts', run: { outcome: 'passed' } },
+      ]);
+      (runMigration as jest.Mock).mockResolvedValue(report);
+      (commitTests as jest.Mock).mockRejectedValueOnce(new Error('Resource not accessible'));
+      await executeRun();
+      expect(buildMigrationReportBody).toHaveBeenCalledWith(
+        expect.objectContaining({ commitError: 'Resource not accessible' })
+      );
+      expect(postComment).toHaveBeenCalled();
+      expect(core.setOutput).toHaveBeenCalledWith('tests-passed', '1');
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['keeps the earlier comment when every file was skipped', ['skipped', 'skipped'], true],
+      ['updates it when one file was not', ['skipped', 'failed'], false],
+      ['updates it when there was no file at all', [], false],
+    ])('%s', async (_name, statuses, keepEarlier) => {
+      (runMigration as jest.Mock).mockResolvedValue(
+        migrated(statuses.map((status, i) => ({ status, target: `e2e/${i}.spec.ts` })))
+      );
+      await executeRun();
+      expect((postComment as jest.Mock).mock.calls[0][4]).toBe(keepEarlier);
     });
 
     it('posts the report through the marker-updating, size-capped comment', async () => {
@@ -273,7 +298,8 @@ describe('index (run)', () => {
         'mock-token',
         mockPRContext,
         '<!-- marker --> report body',
-        '<!-- greenci-migration-report -->'
+        '<!-- greenci-migration-report -->',
+        false
       );
       expect(core.setOutput).toHaveBeenCalledWith('report-url', 'https://github.com/comment/7');
     });

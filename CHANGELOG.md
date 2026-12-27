@@ -12,10 +12,12 @@ Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x rele
 ### Changed
 - BYO-LLM self-heal prompts now list the changed files, routes, components and API endpoints, as the hosted healer does.
 - **Migrate mode: `tests-passed` and `tests-failed` now count run results.** `tests-passed` is the number of converted specs that passed their run, first time or once healed (before, it was the number converted). `tests-failed` is the number that still fail or look like an app bug, plus the files that could not be converted (before, only the latter). A spec that was not run counts in neither. If your workflow gates on these outputs in migrate mode, check the new numbers. `tests-generated` is unchanged.
-- Migrate mode updates its PR comment on each run instead of posting a new one, and sets `report-url` to it.
+- Migrate mode updates its PR comment on each run instead of posting a new one, and sets `report-url` to it. A run that converts nothing because every target file exists leaves the earlier comment as it is.
 
 ### Fixed
-- Migrate mode no longer overwrites a Playwright spec you wrote or edited when a Cypress test converts to the same path. The file stays as it is and the migration comment lists the Cypress test as skipped.
+- **Migrate mode never replaces a spec that already exists.** Before, every run converted every Cypress test again and overwrote the file at the target path, including one you had written or edited. Now the file stays as it is, also when an earlier run converted it or when it was pushed while the run was going, and the migration comment lists the Cypress test as skipped. To convert a test again, delete its Playwright spec.
+- When the converted tests cannot be committed, for example because the workflow has no `contents: write` permission, the migration comment is still posted and says so. Before, the run failed with no comment.
+- Migrate mode does not follow symbolic links: a Cypress test that is a link is reported as failed, and a link at the target path is left alone.
 - A migration where every converted file needs manual review is now committed. Before, nothing was committed unless at least one file converted cleanly.
 - When migrate mode heals a converted spec, the healer now gets the Cypress spec it was converted from and is told to keep checking what it checks, so a heal does not change what the test tests. Same in hosted and BYO-LLM modes.
 - A migration comment for a large suite is cut to fit GitHub's comment size limit, as the PR-run comment is, instead of failing to post.

@@ -33,6 +33,10 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   if (skipped.length > 0) body += `| Skipped | ⏭️ ${skipped.length} |\n`;
   body += `| Duration | ${duration}s |\n\n`;
 
+  if (report.commitError !== undefined) {
+    body += `> ⚠️ **Nothing was committed.** The converted files are not on this branch, also where a section below says they are. Give the workflow \`contents: write\` permission if it does not have it, and run it again. Error: ${report.commitError.replace(/\s+/g, ' ')}\n\n`;
+  }
+
   // File details
   if (report.files.length > 0) {
     body += `### File Details\n\n`;
@@ -123,7 +127,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
 
   if (skipped.length > 0) {
     body += `### ⏭️ Existing Files Left Alone\n\n`;
-    body += `These target files were already there, and their last change was not made by GreenCI, so they were not replaced and the Cypress tests were not converted. To convert one, rename or remove the existing file and run the migration again:\n\n`;
+    body += `A file is already at each of these paths, for example one you wrote, one an earlier run converted, or one from another Cypress test with the same target. GreenCI does not replace it, so the Cypress test was not converted. To convert it, rename or remove the existing file and run the migration again:\n\n`;
     for (const file of skipped) {
       body += `- \`${file.target}\` (from \`${file.source}\`)\n`;
     }

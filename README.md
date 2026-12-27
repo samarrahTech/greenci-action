@@ -328,7 +328,7 @@ GreenCI can automatically migrate your Cypress E2E tests to Playwright:
 2. **Parses** each file to understand Cypress commands, test structure, fixtures, and custom commands
 3. **Converts** using static rules for common patterns (`cy.get` → `page.locator`, `cy.visit` → `page.goto`, etc.)
 4. **Refines** with LLM to handle complex patterns, improve selectors, and ensure proper async/await
-5. **Writes** converted Playwright tests to your target directory. A file that is already there is replaced only when its last commit on the pull request is GreenCI's own; one you wrote or edited stays as it is, and its Cypress test is listed as skipped
+5. **Writes** converted Playwright tests to your target directory. A file that is already there is never replaced, also when an earlier run converted it: its Cypress test is listed as skipped. To convert a test again, delete its Playwright spec
 6. **Runs** each converted spec once against your app (`base-url`), so start your app in the workflow if you want this check to mean something
 7. **Heals** each converted spec that fails, as generated tests are healed: up to `max-retries` attempts per spec (`max-retries: 0` turns this off), and a healed version that passes replaces the converted file. A failure that looks like a bug in your app is flagged and not healed, and when nothing answers at `base-url` nothing is healed and the specs are reported as not run. Every converted spec is committed whether or not it passes
 8. **Reports** a detailed migration summary as a PR comment

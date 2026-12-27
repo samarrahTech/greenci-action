@@ -5,7 +5,7 @@ import { getPRContext, getChangedFiles, filterTestableFiles } from './diff-parse
 import { buildChangeContext } from './context-builder';
 import { createLLMClient } from './llm-client';
 import { generateAndRunTests, runExistingSuite, type RunState } from './test-generator';
-import { commitTests, lastWrittenByGreenCI } from './git-ops';
+import { commitTests } from './git-ops';
 import { postComment, postReport } from './pr-reporter';
 import { runMigration, buildMigrationReportBody } from './migrator';
 import { MIGRATION_COMMENT_MARKER, hasConvertedSpec } from './migration-reporter';
@@ -66,11 +66,7 @@ async function run(): Promise<void> {
         );
       }
 
-      // A target file that already exists is replaced only when it is GreenCI's
-      // own work from an earlier push. With no PR to ask about, never.
-      const report = await runMigration(config, llmClient, workDir, async (target) =>
-        token && prContext ? lastWrittenByGreenCI(token, prContext, target) : false
-      );
+      const report = await runMigration(config, llmClient, workDir);
       // Runs each converted spec and heals the failing ones; a heal that
       // passes replaces the file. The commit below still takes every converted file.
       await runConvertedSpecs(report, config, workDir, llmClient);
@@ -82,16 +78,34 @@ async function run(): Promise<void> {
         .map((f) => `${workDir}/${f.target}`);
       if (config.autoCommit && token && convertedPaths.length > 0 && prContext) {
         core.info('📝 Committing converted tests...');
-        await commitTests(token, prContext, convertedPaths, workDir);
+        try {
+          await commitTests(token, prContext, convertedPaths, workDir, (target) => {
+            // Pushed after this run's checkout: reported like one that was in it.
+            const file = report.files.find((f) => f.target === target);
+            if (!file) return;
+            report[file.status === 'converted' ? 'converted' : 'needsReview']--;
+            file.status = 'skipped';
+            file.notes = ['Target file was added to the branch during the run; left as it is'];
+            delete file.run;
+          });
+        } catch (err) {
+          // The report is the only other place the conversion shows up.
+          report.commitError = err instanceof Error ? err.message : String(err);
+          core.warning(`Could not commit the converted tests: ${report.commitError}`);
+        }
       }
 
-      // Post the migration report as a PR comment, or update the last run's.
+      // Post the migration report as a PR comment, or update the last run's. A
+      // run that only skipped has nothing to add to the run that converted.
       if (token && prContext) {
+        const onlySkipped =
+          report.files.length > 0 && report.files.every((f) => f.status === 'skipped');
         const reportUrl = await postComment(
           token,
           prContext,
           buildMigrationReportBody(report),
-          MIGRATION_COMMENT_MARKER
+          MIGRATION_COMMENT_MARKER,
+          onlySkipped
         );
         core.setOutput('report-url', reportUrl);
       }
@@ -107,7 +121,7 @@ async function run(): Promise<void> {
       core.setOutput('tests-failed', String(failed));
 
       core.info(
-        `🌱 GreenCI migration complete: ${convertedPaths.length}/${report.totalFiles} files converted, ` +
+        `🌱 GreenCI migration complete: ${report.converted + report.needsReview}/${report.totalFiles} files converted, ` +
           `${passed} passed their run`
       );
       return;

@@ -35483,7 +35483,6 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.lastWrittenByGreenCI = lastWrittenByGreenCI;
 exports.commitTests = commitTests;
 exports.unchangedOnDefaultBranch = unchangedOnDefaultBranch;
 exports.createBootstrapPR = createBootstrapPR;
@@ -35492,31 +35491,14 @@ const github = __importStar(__nccwpck_require__(3228));
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
 const dev_dependency_1 = __nccwpck_require__(5679);
-/** The whole message of every commit commitTests makes. */
-const TEST_COMMIT_MESSAGE = '🤖 GreenCI: Add AI-generated E2E tests';
 /**
- * True when the last commit that touched the file on the pull request's branch
- * is one of commitTests': GreenCI wrote it and nobody has changed it since.
- * False for a file somebody else wrote or edited, one that git does not have,
- * and whenever the API cannot say, because the caller replaces the file on true.
+ * Commits the files on top of the pull request's branch and returns their
+ * paths from `workDir`. With `onExisting`, only new files are committed: one
+ * that the branch already has is left out and passed to it. The check reads the
+ * commit that the new one is built on, and the ref moves only forward, so a file
+ * pushed while the run was going is not replaced.
  */
-async function lastWrittenByGreenCI(token, prContext, filePath) {
-    try {
-        const { data } = await github.getOctokit(token).rest.repos.listCommits({
-            owner: prContext.owner,
-            repo: prContext.repo,
-            sha: prContext.headSha,
-            path: filePath.split(path.sep).join('/'),
-            per_page: 1,
-        });
-        return data[0]?.commit.message === TEST_COMMIT_MESSAGE;
-    }
-    catch (err) {
-        core.warning(`Could not check who last changed ${filePath} (${err instanceof Error ? err.message : err})`);
-        return false;
-    }
-}
-async function commitTests(token, prContext, testFiles, workDir) {
+async function commitTests(token, prContext, testFiles, workDir, onExisting) {
     if (testFiles.length === 0) {
         core.info('No test files to commit');
         return [];
@@ -35541,8 +35523,12 @@ async function commitTests(token, prContext, testFiles, workDir) {
             core.warning(`Test file not found, skipping: ${filePath}`);
             continue;
         }
-        const content = fs.readFileSync(filePath, 'utf-8');
         const relativePath = path.relative(workDir, filePath);
+        if (onExisting && (await existsAt(octokit, prContext, relativePath, ref.object.sha))) {
+            onExisting(relativePath);
+            continue;
+        }
+        const content = fs.readFileSync(filePath, 'utf-8');
         const { data: blob } = await octokit.rest.git.createBlob({
             owner: prContext.owner,
             repo: prContext.repo,
@@ -35570,7 +35556,7 @@ async function commitTests(token, prContext, testFiles, workDir) {
     const { data: newCommit } = await octokit.rest.git.createCommit({
         owner: prContext.owner,
         repo: prContext.repo,
-        message: TEST_COMMIT_MESSAGE,
+        message: '🤖 GreenCI: Add AI-generated E2E tests',
         tree: tree.sha,
         parents: [ref.object.sha],
     });
@@ -35583,6 +35569,23 @@ async function commitTests(token, prContext, testFiles, workDir) {
     });
     core.info(`Committed ${committedFiles.length} test file(s) to ${prContext.branch}`);
     return committedFiles;
+}
+/** Throws when the API cannot say, because the caller writes the file on false. */
+async function existsAt(octokit, prContext, relativePath, commitSha) {
+    try {
+        await octokit.rest.repos.getContent({
+            owner: prContext.owner,
+            repo: prContext.repo,
+            path: relativePath.split(path.sep).join('/'),
+            ref: commitSha,
+        });
+        return true;
+    }
+    catch (err) {
+        if (err.status === 404)
+            return false;
+        throw err;
+    }
 }
 /**
  * True when each file, as it was in the checkout before GreenCI changed it,
@@ -35806,9 +35809,7 @@ async function run() {
             catch {
                 core.info('ℹ️ No PR context — skipping commit and PR comment (migration results are in the output)');
             }
-            // A target file that already exists is replaced only when it is GreenCI's
-            // own work from an earlier push. With no PR to ask about, never.
-            const report = await (0, migrator_1.runMigration)(config, llmClient, workDir, async (target) => token && prContext ? (0, git_ops_1.lastWrittenByGreenCI)(token, prContext, target) : false);
+            const report = await (0, migrator_1.runMigration)(config, llmClient, workDir);
             // Runs each converted spec and heals the failing ones; a heal that
             // passes replaces the file. The commit below still takes every converted file.
             await (0, migration_verifier_1.runConvertedSpecs)(report, config, workDir, llmClient);
@@ -35819,11 +35820,29 @@ async function run() {
                 .map((f) => `${workDir}/${f.target}`);
             if (config.autoCommit && token && convertedPaths.length > 0 && prContext) {
                 core.info('📝 Committing converted tests...');
-                await (0, git_ops_1.commitTests)(token, prContext, convertedPaths, workDir);
+                try {
+                    await (0, git_ops_1.commitTests)(token, prContext, convertedPaths, workDir, (target) => {
+                        // Pushed after this run's checkout: reported like one that was in it.
+                        const file = report.files.find((f) => f.target === target);
+                        if (!file)
+                            return;
+                        report[file.status === 'converted' ? 'converted' : 'needsReview']--;
+                        file.status = 'skipped';
+                        file.notes = ['Target file was added to the branch during the run; left as it is'];
+                        delete file.run;
+                    });
+                }
+                catch (err) {
+                    // The report is the only other place the conversion shows up.
+                    report.commitError = err instanceof Error ? err.message : String(err);
+                    core.warning(`Could not commit the converted tests: ${report.commitError}`);
+                }
             }
-            // Post the migration report as a PR comment, or update the last run's.
+            // Post the migration report as a PR comment, or update the last run's. A
+            // run that only skipped has nothing to add to the run that converted.
             if (token && prContext) {
-                const reportUrl = await (0, pr_reporter_1.postComment)(token, prContext, (0, migrator_1.buildMigrationReportBody)(report), migration_reporter_1.MIGRATION_COMMENT_MARKER);
+                const onlySkipped = report.files.length > 0 && report.files.every((f) => f.status === 'skipped');
+                const reportUrl = await (0, pr_reporter_1.postComment)(token, prContext, (0, migrator_1.buildMigrationReportBody)(report), migration_reporter_1.MIGRATION_COMMENT_MARKER, onlySkipped);
                 core.setOutput('report-url', reportUrl);
             }
             // Passed: specs that passed their run, first time or once healed.
@@ -35834,7 +35853,7 @@ async function run() {
             core.setOutput('tests-generated', String(report.totalFiles));
             core.setOutput('tests-passed', String(passed));
             core.setOutput('tests-failed', String(failed));
-            core.info(`🌱 GreenCI migration complete: ${convertedPaths.length}/${report.totalFiles} files converted, ` +
+            core.info(`🌱 GreenCI migration complete: ${report.converted + report.needsReview}/${report.totalFiles} files converted, ` +
                 `${passed} passed their run`);
             return;
         }
@@ -36326,6 +36345,9 @@ function buildMigrationReportBody(report) {
     if (skipped.length > 0)
         body += `| Skipped | ⏭️ ${skipped.length} |\n`;
     body += `| Duration | ${duration}s |\n\n`;
+    if (report.commitError !== undefined) {
+        body += `> ⚠️ **Nothing was committed.** The converted files are not on this branch, also where a section below says they are. Give the workflow \`contents: write\` permission if it does not have it, and run it again. Error: ${report.commitError.replace(/\s+/g, ' ')}\n\n`;
+    }
     // File details
     if (report.files.length > 0) {
         body += `### File Details\n\n`;
@@ -36410,7 +36432,7 @@ function buildMigrationReportBody(report) {
     }
     if (skipped.length > 0) {
         body += `### ⏭️ Existing Files Left Alone\n\n`;
-        body += `These target files were already there, and their last change was not made by GreenCI, so they were not replaced and the Cypress tests were not converted. To convert one, rename or remove the existing file and run the migration again:\n\n`;
+        body += `A file is already at each of these paths, for example one you wrote, one an earlier run converted, or one from another Cypress test with the same target. GreenCI does not replace it, so the Cypress test was not converted. To convert it, rename or remove the existing file and run the migration again:\n\n`;
         for (const file of skipped) {
             body += `- \`${file.target}\` (from \`${file.source}\`)\n`;
         }
@@ -36775,12 +36797,14 @@ const cypress_parser_1 = __nccwpck_require__(5790);
 const playwright_converter_1 = __nccwpck_require__(5945);
 const migration_reporter_1 = __nccwpck_require__(5649);
 Object.defineProperty(exports, "buildMigrationReportBody", ({ enumerable: true, get: function () { return migration_reporter_1.buildMigrationReportBody; } }));
+const safe_paths_1 = __nccwpck_require__(3);
 /**
- * `mayReplace` is asked about each target file that already exists, by its path
- * from `workDir`. On false the file stays as it is and its Cypress test is
- * reported as skipped (GC-354).
+ * A target file that already exists is never replaced, whoever wrote it: its
+ * Cypress test is reported as skipped. Git cannot tell GreenCI's own file from
+ * one that somebody edited since (an amended commit keeps GreenCI's message).
+ * So a Cypress test that changes after its conversion is not converted again.
  */
-async function runMigration(config, llmClient, workDir, mayReplace) {
+async function runMigration(config, llmClient, workDir) {
     const startTime = Date.now();
     const cypressDir = path.resolve(workDir, config.cypressDir);
     const targetDir = path.resolve(workDir, config.testDir);
@@ -36803,11 +36827,11 @@ async function runMigration(config, llmClient, workDir, mayReplace) {
     const results = [];
     for (const filePath of cypressFiles) {
         core.info(`🔄 Converting: ${path.relative(workDir, filePath)}`);
-        const result = await convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir, mayReplace);
+        const result = await convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir);
         results.push(result);
         const icon = result.status === 'converted' ? '✅' : result.status === 'needs-review' ? '⚠️' : '❌';
         core.info(result.status === 'skipped'
-            ? `  ⏭️ skipped: ${result.target} already exists and GreenCI did not write it`
+            ? `  ⏭️ skipped: ${result.target} already exists`
             : `  ${icon} ${result.status} (confidence: ${Math.round(result.confidence * 100)}%)`);
     }
     const report = {
@@ -36826,7 +36850,7 @@ async function runMigration(config, llmClient, workDir, mayReplace) {
     core.info(`  Skipped: ${results.filter((r) => r.status === 'skipped').length}`);
     return report;
 }
-async function convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir, mayReplace) {
+async function convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir) {
     const relativePath = path.relative(cypressDir, filePath);
     // Convert filename: *.cy.ts → *.spec.ts
     const targetFilename = relativePath
@@ -36836,7 +36860,8 @@ async function convertFile(filePath, cypressDir, targetDir, config, llmClient, w
     const source = path.relative(workDir, filePath);
     const target = path.relative(workDir, targetPath);
     try {
-        if (fs.existsSync(targetPath) && !(await mayReplace(target))) {
+        // lstat, so a dangling symlink counts as existing.
+        if (fs.lstatSync(targetPath, { throwIfNoEntry: false })) {
             return {
                 source,
                 target,
@@ -36845,6 +36870,12 @@ async function convertFile(filePath, cypressDir, targetDir, config, llmClient, w
                 notes: ['Target file already exists; left as it is'],
                 confidence: 0,
             };
+        }
+        // The content goes to the LLM and into a commit, and the pull request can
+        // make this path a link to any file on the runner.
+        if (fs.lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink() ||
+            !(0, safe_paths_1.isInsideRoot)(workDir, filePath)) {
+            throw new Error('it is a symbolic link or lies outside the repository');
         }
         const fileInfo = (0, cypress_parser_1.parseCypressFile)(filePath);
         // Step 1: Static conversion
@@ -36870,6 +36901,7 @@ async function convertFile(filePath, cypressDir, targetDir, config, llmClient, w
         }
         // Write converted file
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        (0, safe_paths_1.assertSafeToWrite)(targetDir, targetPath);
         fs.writeFileSync(targetPath, finalCode, 'utf-8');
         // Determine status
         let status = 'converted';
@@ -37460,9 +37492,10 @@ async function postReport(token, prContext, report) {
 }
 /**
  * Post a report comment cut to fit GitHub's limit, or update the one an
- * earlier run posted (found by its marker). Returns the comment's URL.
+ * earlier run posted (found by its marker). With `keepEarlier`, an earlier
+ * comment stays as it is. Returns the comment's URL.
  */
-async function postComment(token, prContext, report, marker) {
+async function postComment(token, prContext, report, marker, keepEarlier = false) {
     const octokit = github.getOctokit(token);
     const body = fitComment(report);
     // Check for existing GreenCI comment to update
@@ -37473,6 +37506,8 @@ async function postComment(token, prContext, report, marker) {
     });
     const existingComment = comments.find((c) => c.body?.includes(marker));
     if (existingComment) {
+        if (keepEarlier)
+            return existingComment.html_url;
         const { data } = await octokit.rest.issues.updateComment({
             owner: prContext.owner,
             repo: prContext.repo,

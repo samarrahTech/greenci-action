@@ -1,3 +1,5 @@
+import * as os from 'os';
+import * as path from 'path';
 import { runMigration } from '../src/migrator';
 import { ActionConfig, ILLMClient } from '../src/types';
 import * as cypressParser from '../src/cypress-parser';
@@ -19,8 +21,6 @@ jest.mock('fs', () => {
     writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
   };
 });
-
-const never = async () => false;
 
 const mockConfig: ActionConfig = {
   apiKey: 'mock-key',
@@ -51,7 +51,7 @@ describe('runMigration', () => {
 
   it('should return empty report when no cypress files found', async () => {
     (cypressParser.scanCypressDirectory as jest.Mock).mockReturnValue([]);
-    const report = await runMigration(mockConfig, mockLLMClient, '/work', never);
+    const report = await runMigration(mockConfig, mockLLMClient, '/work');
     expect(report.totalFiles).toBe(0);
     expect(report.converted).toBe(0);
   });
@@ -76,7 +76,7 @@ describe('runMigration', () => {
       confidence: 0.8,
     });
 
-    const report = await runMigration(mockConfig, mockLLMClient, '/work', never);
+    const report = await runMigration(mockConfig, mockLLMClient, '/work');
     expect(report.totalFiles).toBe(1);
     expect(report.converted).toBe(1);
     expect(mockLLMClient.migrateTest).toHaveBeenCalled();
@@ -104,7 +104,7 @@ describe('runMigration', () => {
     });
     (mockLLMClient.migrateTest as jest.Mock).mockResolvedValue('');
 
-    const report = await runMigration(mockConfig, mockLLMClient, '/work', never);
+    const report = await runMigration(mockConfig, mockLLMClient, '/work');
     expect(report.needsReview).toBe(1);
   });
 
@@ -116,7 +116,7 @@ describe('runMigration', () => {
       throw new Error('Parse error');
     });
 
-    const report = await runMigration(mockConfig, mockLLMClient, '/work', never);
+    const report = await runMigration(mockConfig, mockLLMClient, '/work');
     expect(report.failed).toBe(1);
   });
 
@@ -141,16 +141,29 @@ describe('runMigration', () => {
     });
     (mockLLMClient.migrateTest as jest.Mock).mockRejectedValue(new Error('LLM down'));
 
-    const report = await runMigration(mockConfig, mockLLMClient, '/work', never);
+    const report = await runMigration(mockConfig, mockLLMClient, '/work');
     expect(report.totalFiles).toBe(1);
     expect(report.files[0].notes).toContain('LLM refinement failed, using static conversion only');
   });
 
-  describe('when the target file already exists (GC-354)', () => {
+  describe('on real files', () => {
+    const real = jest.requireActual('fs') as typeof import('fs');
+    let root: string;
+    let work: string;
+    let outside: string;
+
     beforeEach(() => {
-      mockExistsSync.mockReturnValue(true);
+      root = real.mkdtempSync(path.join(os.tmpdir(), 'greenci-migrator-'));
+      work = path.join(root, 'repo');
+      outside = path.join(root, 'outside');
+      real.mkdirSync(path.join(work, 'cypress/e2e'), { recursive: true });
+      real.mkdirSync(path.join(work, 'e2e'));
+      real.mkdirSync(outside);
+      real.writeFileSync(path.join(work, 'cypress/e2e/login.cy.ts'), 'cy.visit()');
+      mockMkdirSync.mockImplementation(real.mkdirSync);
+      mockWriteFileSync.mockImplementation(real.writeFileSync);
       (cypressParser.scanCypressDirectory as jest.Mock).mockReturnValue([
-        '/work/cypress/e2e/login.cy.ts',
+        path.join(work, 'cypress/e2e/login.cy.ts'),
       ]);
       (cypressParser.parseCypressFile as jest.Mock).mockReturnValue({ rawSource: 'cy.visit()' });
       (playwrightConverter.convertCypressToPlaywright as jest.Mock).mockReturnValue({
@@ -159,22 +172,73 @@ describe('runMigration', () => {
         confidence: 0.9,
       });
     });
-    afterEach(() => mockExistsSync.mockReturnValue(false));
+    afterEach(() => {
+      mockMkdirSync.mockReset();
+      mockWriteFileSync.mockReset();
+      real.rmSync(root, { recursive: true, force: true });
+    });
+    const migrate = () => runMigration(mockConfig, mockLLMClient, work);
 
-    it('leaves a file GreenCI did not write alone, and spends no LLM call on it', async () => {
-      const mayReplace = jest.fn(async () => false);
-      const report = await runMigration(mockConfig, mockLLMClient, '/work', mayReplace);
-      expect(mayReplace).toHaveBeenCalledWith('e2e/login.spec.ts');
-      expect(mockWriteFileSync).not.toHaveBeenCalled();
+    it('never replaces an existing target, and spends no LLM call on it (GC-354)', async () => {
+      real.writeFileSync(path.join(work, 'e2e/login.spec.ts'), 'mine');
+      const report = await migrate();
+      expect(real.readFileSync(path.join(work, 'e2e/login.spec.ts'), 'utf-8')).toBe('mine');
       expect(mockLLMClient.migrateTest).not.toHaveBeenCalled();
       expect(report.files[0]).toMatchObject({ status: 'skipped', target: 'e2e/login.spec.ts' });
       expect(report).toMatchObject({ totalFiles: 1, converted: 0, needsReview: 0, failed: 0 });
     });
 
-    it('replaces its own file from an earlier push', async () => {
-      const report = await runMigration(mockConfig, mockLLMClient, '/work', async () => true);
-      expect(mockWriteFileSync).toHaveBeenCalledTimes(1);
-      expect(report.files[0].status).toBe('converted');
+    it('keeps the first conversion when two Cypress tests have one target', async () => {
+      const second = path.join(work, 'cypress/e2e/login.spec.ts');
+      real.writeFileSync(second, 'cy.visit()');
+      (cypressParser.scanCypressDirectory as jest.Mock).mockReturnValue([
+        path.join(work, 'cypress/e2e/login.cy.ts'),
+        second,
+      ]);
+      const report = await migrate();
+      expect(report.files.map((f) => f.status)).toEqual(['converted', 'skipped']);
+    });
+
+    it('does not write through a dangling link at the target', async () => {
+      real.symlinkSync(path.join(outside, 'new.ts'), path.join(work, 'e2e/login.spec.ts'));
+      const report = await migrate();
+      expect(report.files[0].status).toBe('skipped');
+      expect(real.existsSync(path.join(outside, 'new.ts'))).toBe(false);
+    });
+
+    it('does not write through a linked folder below the test directory', async () => {
+      real.mkdirSync(path.join(work, 'cypress/e2e/sub'));
+      real.writeFileSync(path.join(work, 'cypress/e2e/sub/a.cy.ts'), 'cy.visit()');
+      real.symlinkSync(outside, path.join(work, 'e2e/sub'));
+      (cypressParser.scanCypressDirectory as jest.Mock).mockReturnValue([
+        path.join(work, 'cypress/e2e/sub/a.cy.ts'),
+      ]);
+      const report = await migrate();
+      expect(report.files[0].status).toBe('failed');
+      expect(real.readdirSync(outside)).toEqual([]);
+    });
+
+    it.each([
+      ['a file inside the repository', () => path.join(work, '.env')],
+      ['a file outside it', () => path.join(outside, 'secret')],
+    ])('does not read a Cypress test that links to %s', async (_name, target) => {
+      real.writeFileSync(target(), 'secret');
+      const source = path.join(work, 'cypress/e2e/login.cy.ts');
+      real.rmSync(source);
+      real.symlinkSync(target(), source);
+      const report = await migrate();
+      expect(report.files[0].status).toBe('failed');
+      expect(cypressParser.parseCypressFile).not.toHaveBeenCalled();
+      expect(mockLLMClient.migrateTest).not.toHaveBeenCalled();
+    });
+
+    it('does not read tests from a Cypress directory that links out of the repository', async () => {
+      real.writeFileSync(path.join(outside, 'login.cy.ts'), 'secret');
+      real.rmSync(path.join(work, 'cypress/e2e'), { recursive: true });
+      real.symlinkSync(outside, path.join(work, 'cypress/e2e'));
+      const report = await migrate();
+      expect(report.files[0].status).toBe('failed');
+      expect(cypressParser.parseCypressFile).not.toHaveBeenCalled();
     });
   });
 });

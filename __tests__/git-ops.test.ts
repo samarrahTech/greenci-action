@@ -1,5 +1,5 @@
 import * as github from '@actions/github';
-import { commitTests, lastWrittenByGreenCI } from '../src/git-ops';
+import { commitTests } from '../src/git-ops';
 import { PRContext } from '../src/types';
 
 jest.mock('@actions/core');
@@ -27,7 +27,7 @@ const mockOctokit = {
       createCommit: jest.fn(),
       updateRef: jest.fn(),
     },
-    repos: { listCommits: jest.fn() },
+    repos: { getContent: jest.fn() },
   },
 };
 
@@ -89,47 +89,33 @@ describe('commitTests', () => {
     expect(result).toHaveLength(2);
     expect(mockOctokit.rest.git.createBlob).toHaveBeenCalledTimes(2);
   });
-});
 
-describe('lastWrittenByGreenCI', () => {
-  const { listCommits } = mockOctokit.rest.repos;
-  const lastCommit = (message: string) =>
-    listCommits.mockResolvedValue({ data: [{ commit: { message } }] });
-  const ask = () => lastWrittenByGreenCI('token', prContext, 'e2e/a.spec.ts');
+  describe('with onExisting', () => {
+    const { getContent } = mockOctokit.rest.repos;
+    const files = ['/work/e2e/a.spec.ts', '/work/e2e/b.spec.ts'];
 
-  beforeEach(() => {
-    jest.clearAllMocks();
-    (github.getOctokit as jest.Mock).mockReturnValue(mockOctokit);
-  });
-
-  it('is true for a file whose last commit is the one commitTests makes', async () => {
-    mockExistsSync.mockReturnValue(true);
-    mockOctokit.rest.git.getRef.mockResolvedValue({ data: { object: { sha: 'r' } } });
-    mockOctokit.rest.git.getCommit.mockResolvedValue({ data: { tree: { sha: 't' } } });
-    mockOctokit.rest.git.createBlob.mockResolvedValue({ data: { sha: 'b' } });
-    mockOctokit.rest.git.createTree.mockResolvedValue({ data: { sha: 't2' } });
-    mockOctokit.rest.git.createCommit.mockResolvedValue({ data: { sha: 'c' } });
-    await commitTests('token', prContext, ['/work/e2e/a.spec.ts'], '/work');
-    lastCommit(mockOctokit.rest.git.createCommit.mock.calls[0][0].message);
-
-    expect(await ask()).toBe(true);
-    expect(listCommits).toHaveBeenCalledWith({
-      owner: 'test-owner',
-      repo: 'test-repo',
-      sha: 'head-sha',
-      path: 'e2e/a.spec.ts',
-      per_page: 1,
+    it('commits only the files the branch does not have at its current commit', async () => {
+      getContent.mockImplementation(async ({ path }: { path: string }) => {
+        if (path === 'e2e/a.spec.ts') return { data: { type: 'file' } };
+        throw Object.assign(new Error('Not Found'), { status: 404 });
+      });
+      const existing: string[] = [];
+      const result = await commitTests('mock-token', prContext, files, '/work', (p) =>
+        existing.push(p)
+      );
+      expect(result).toEqual(['e2e/b.spec.ts']);
+      expect(existing).toEqual(['e2e/a.spec.ts']);
+      expect(getContent).toHaveBeenCalledWith(expect.objectContaining({ ref: 'ref-sha' }));
+      const { tree } = mockOctokit.rest.git.createTree.mock.calls[0][0];
+      expect(tree.map((t: { path: string }) => t.path)).toEqual(['e2e/b.spec.ts']);
     });
-  });
 
-  it('is false for a later edit, a squash merge, an unknown file and an API error', async () => {
-    lastCommit('Fix the login test');
-    expect(await ask()).toBe(false);
-    lastCommit('🤖 GreenCI: Add AI-generated E2E tests (#12)');
-    expect(await ask()).toBe(false);
-    listCommits.mockResolvedValue({ data: [] });
-    expect(await ask()).toBe(false);
-    listCommits.mockRejectedValue(new Error('403'));
-    expect(await ask()).toBe(false);
+    it('commits nothing when it cannot tell whether a file exists', async () => {
+      getContent.mockRejectedValue(Object.assign(new Error('Server Error'), { status: 500 }));
+      await expect(commitTests('mock-token', prContext, files, '/work', jest.fn())).rejects.toThrow(
+        'Server Error'
+      );
+      expect(mockOctokit.rest.git.updateRef).not.toHaveBeenCalled();
+    });
   });
 });
