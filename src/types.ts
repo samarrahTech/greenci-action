@@ -167,7 +167,7 @@ export interface RunReport {
   duration: number;
   tests: TestResult[];
   committedFiles: string[];
-  /** Why the tests were not committed although auto-commit is on. */
+  /** Set when the pull request comes from a fork: why its tests were not committed. */
   commitSkipped?: string;
   /** Healed tests with their verdicts, for evidence in the PR report */
   healedTests?: GeneratedTest[];
@@ -272,6 +272,6 @@ export interface MigrationReport {
   failed: number;
   files: MigrationResult[];
   duration: number;
-  /** Why the specs were not committed although auto-commit is on. */
+  /** Set when the pull request comes from a fork: why its specs were not committed. */
   commitSkipped?: string;
 }

@@ -33,6 +33,13 @@ async function run(): Promise<void> {
       const llmClient = createLLMClient(config);
       const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
       const github = await import('@actions/github');
+      if (github.context.payload.pull_request) {
+        const skip = forkCommitSkip(getPRContext());
+        if (skip) {
+          core.warning(skip);
+          config.autoCommit = false;
+        }
+      }
       const outcome = await runBootstrap(config, llmClient, workDir, token, github.context.repo);
 
       core.setOutput('tests-generated', String(outcome.testsGenerated));
@@ -77,8 +84,8 @@ async function run(): Promise<void> {
           .filter((f) => f.status !== 'failed')
           .map((f) => `${workDir}/${f.target}`);
         await commitTests(token, prContext, convertedPaths, workDir);
-        report.commitSkipped = forkCommitSkip(prContext);
       }
+      if (prContext) report.commitSkipped = forkCommitSkip(prContext);
 
       // Post migration report as PR comment
       if (token && prContext) {
@@ -190,8 +197,8 @@ async function run(): Promise<void> {
       core.info(`Attempting to commit ${passingFiles.length} file(s): ${passingFiles.join(', ')}`);
       const committed = await commitTests(token, prContext, passingFiles, workDir);
       report.committedFiles = committed;
-      report.commitSkipped = forkCommitSkip(prContext);
     }
+    if (report.testsPassed > 0) report.commitSkipped = forkCommitSkip(prContext);
 
     // 6. Post PR comment
     if (token) {

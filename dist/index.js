@@ -35766,6 +35766,13 @@ async function run() {
             const llmClient = (0, llm_client_1.createLLMClient)(config);
             const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
             const github = await Promise.resolve().then(() => __importStar(__nccwpck_require__(3228)));
+            if (github.context.payload.pull_request) {
+                const skip = (0, git_ops_1.forkCommitSkip)((0, diff_parser_1.getPRContext)());
+                if (skip) {
+                    core.warning(skip);
+                    config.autoCommit = false;
+                }
+            }
             const outcome = await (0, bootstrap_runner_1.runBootstrap)(config, llmClient, workDir, token, github.context.repo);
             core.setOutput('tests-generated', String(outcome.testsGenerated));
             core.setOutput('tests-passed', String(outcome.testsPassed));
@@ -35803,8 +35810,9 @@ async function run() {
                     .filter((f) => f.status !== 'failed')
                     .map((f) => `${workDir}/${f.target}`);
                 await (0, git_ops_1.commitTests)(token, prContext, convertedPaths, workDir);
-                report.commitSkipped = (0, git_ops_1.forkCommitSkip)(prContext);
             }
+            if (prContext)
+                report.commitSkipped = (0, git_ops_1.forkCommitSkip)(prContext);
             // Post migration report as PR comment
             if (token && prContext) {
                 const reportBody = (0, migrator_1.buildMigrationReportBody)(report);
@@ -35899,8 +35907,9 @@ async function run() {
             core.info(`Attempting to commit ${passingFiles.length} file(s): ${passingFiles.join(', ')}`);
             const committed = await (0, git_ops_1.commitTests)(token, prContext, passingFiles, workDir);
             report.committedFiles = committed;
-            report.commitSkipped = (0, git_ops_1.forkCommitSkip)(prContext);
         }
+        if (report.testsPassed > 0)
+            report.commitSkipped = (0, git_ops_1.forkCommitSkip)(prContext);
         // 6. Post PR comment
         if (token) {
             core.info('💬 Posting PR report...');

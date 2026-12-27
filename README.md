@@ -74,9 +74,12 @@ jobs:
 > own credentials from the environment the tests run in, but that does not make
 > `pull_request_target` safe for this workflow.
 >
-> GreenCI does not commit to a pull request from a fork, whatever `auto-commit`
-> says. Such a run also gets a read-only token and no secrets by default, so
-> restrict the workflow to branches in your own repository.
+> The same goes for a private repository that sends write tokens or secrets to
+> pull requests from forks: code in the pull request can take them.
+>
+> GreenCI commits nothing on a pull request from a fork, whatever `auto-commit`
+> says. Under `pull_request`, a fork run also gets a read-only token and no
+> secrets by default, so restrict the workflow to branches in your own repository.
 
 ## Inputs
 
@@ -223,7 +226,7 @@ You can write and keep your own Playwright specs in `test-dir`, next to the ones
 
 - **Context for the model.** On bootstrap and PR runs, the specs already in `test-dir` are sent with the request so the model does not write tests that duplicate yours. Up to 250,000 characters are sent; on PR runs specs that open a changed route go first, and the log names any spec left out.
 - **Bootstrap never overwrites them.** If a journey produces a file with the same name as one of yours, the generated spec is committed alongside it under a new name, and the bootstrap PR lists the pair so you can keep the one you prefer.
-- **PR runs may rewrite one.** When a change affects an existing spec, the model can update it in place, keeping its filename. The PR comment marks rewritten files, and the rewrite is a commit on your PR branch like any other, so you review it before it merges. With `auto-commit: false` nothing is committed.
+- **PR runs may rewrite one.** When a change affects an existing spec, the model can update it in place, keeping its filename. The PR comment marks rewritten files, and the rewrite is a commit on your PR branch like any other, so you review it before it merges. With `auto-commit: false`, or on a pull request from a fork, nothing is committed.
 - **They run on PRs only if you ask.** By default GreenCI runs only the specs it wrote in that run. Set `existing-suite: run` to also run your committed specs; they are listed under "Your Existing Suite" in the PR comment and their failures fail the check, but GreenCI never heals or changes them.
 
 ### Without Auto-Commit
@@ -330,7 +333,7 @@ GreenCI can automatically migrate your Cypress E2E tests to Playwright:
 4. **Refines** with LLM to handle complex patterns, improve selectors, and ensure proper async/await
 5. **Writes** converted Playwright tests to your target directory
 6. **Runs** each converted spec once against your app (`base-url`), so start your app in the workflow if you want this check to mean something
-7. **Heals** each converted spec that fails, as generated tests are healed: up to `max-retries` attempts per spec (`max-retries: 0` turns this off), and a healed version that passes replaces the converted file. A failure that looks like a bug in your app is flagged and not healed, and when nothing answers at `base-url` nothing is healed and the specs are reported as not run. Every converted spec is committed whether or not it passes
+7. **Heals** each converted spec that fails, as generated tests are healed: up to `max-retries` attempts per spec (`max-retries: 0` turns this off), and a healed version that passes replaces the converted file. A failure that looks like a bug in your app is flagged and not healed, and when nothing answers at `base-url` nothing is healed and the specs are reported as not run. Every converted spec is committed whether or not it passes (nothing is committed on a pull request from a fork)
 8. **Reports** a detailed migration summary as a PR comment
 
 ### Migration Report
