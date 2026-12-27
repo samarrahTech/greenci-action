@@ -19,6 +19,9 @@ import {
 jest.mock('@actions/core');
 jest.mock('@actions/github');
 
+const changes = (...filenames: string[]) =>
+  filenames.map((filename) => ({ filename, status: 'modified' as const }));
+
 describe('requirements (GC-246)', () => {
   let workDir: string;
 
@@ -58,7 +61,11 @@ describe('requirements (GC-246)', () => {
         workDir,
         requirementsFile: './.greenci/requirements.md',
         journeys: 'Sign in',
-        changedFiles: ['src/app.ts', '.greenci/requirements.md', '.github/workflows/e2e.yml'],
+        changedFiles: changes(
+          'src/app.ts',
+          '.greenci/requirements.md',
+          '.github/workflows/e2e.yml'
+        ),
       });
       expect(sources.map((s) => s.label)).toEqual([
         'Requirements file: .greenci/requirements.md' + CHANGED_BY_PR,
@@ -72,7 +79,7 @@ describe('requirements (GC-246)', () => {
         workDir,
         requirementsFile: 'req.md',
         journeys: 'Sign in',
-        changedFiles: ['src/app.ts', 'docs/req.md'],
+        changedFiles: changes('src/app.ts', 'docs/req.md'),
       });
       expect(sources.map((s) => s.label)).toEqual(['Requirements file: req.md', JOURNEYS_LABEL]);
     });
@@ -108,6 +115,81 @@ describe('requirements (GC-246)', () => {
     });
   });
 
+  describe("the pull request's copy of a long or missing file (GC-450, GC-462)", () => {
+    const NOTE = 'its version is not shown here';
+    const rules = (count: number, word: string) =>
+      Array.from(
+        { length: count },
+        (_, i) => `Rule ${i}: ${word} text about what the product should do.`
+      ).join('\n');
+    const build = (
+      base: string,
+      status: 'modified' | 'removed' = 'modified',
+      extra: { journeys?: string; pr?: { title: string } } = {}
+    ) =>
+      buildRequirements({
+        workDir,
+        requirementsFile: 'req.md',
+        changedFiles: [{ filename: 'req.md', status }],
+        base: { text: base },
+        ...extra,
+      })!;
+    const count = (text: string, word: string) => text.split(`${word} text`).length - 1;
+
+    it('sends both versions whole when they fit', () => {
+      write('req.md', rules(60, 'NEW'));
+      const text = build(rules(60, 'old'));
+      expect(rules(60, 'NEW').length).toBeGreaterThan(3_000);
+      expect([count(text, 'old'), count(text, 'NEW')]).toEqual([60, 60]);
+      expect(text).not.toContain(NOTE);
+      expect(core.warning).not.toHaveBeenCalled();
+    });
+
+    it("sends the base branch's version whole and a note, with a warning, when they do not", () => {
+      write('req.md', rules(120, 'NEW'));
+      const text = build(rules(120, 'old'));
+      expect([count(text, 'old'), count(text, 'NEW')]).toEqual([120, 0]);
+      expect(text).toContain(CHANGED_BY_PR);
+      expect(text).toContain(NOTE);
+      expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/too long.*Shorten/));
+    });
+
+    it('cuts long journeys, not a version that fits next to the other (GC-514)', () => {
+      write('req.md', rules(45, 'NEW'));
+      const text = build(rules(45, 'old'), 'modified', { journeys: 'Sign in\n'.repeat(480) });
+      expect([count(text, 'old'), count(text, 'NEW')]).toEqual([45, 45]);
+      expect(text).toContain(JOURNEYS_LABEL);
+      expect(text).toContain('… (cut to fit)');
+    });
+
+    it("keeps the note when the base branch's version alone fills the cap", () => {
+      write('req.md', rules(300, 'NEW'));
+      const text = build(rules(300, 'old'), 'modified', {
+        journeys: 'Sign in\n'.repeat(500),
+        pr: { title: 'Refunds' },
+      });
+      expect(text.length).toBeLessThanOrEqual(MAX_REQUIREMENTS);
+      expect(count(text, 'old')).toBeGreaterThan(130);
+      expect(count(text, 'NEW')).toBe(0);
+      expect(text).toContain(NOTE);
+    });
+
+    it('sends the note, not a removal, for a file that is only missing from the checkout', () => {
+      const text = build(rules(5, 'old'));
+      expect(text).toContain(NOTE);
+      expect(text).not.toContain('removes or empties');
+      expect(core.warning).toHaveBeenCalledTimes(1);
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not in the checkout'));
+    });
+
+    it('says so when the PR does remove it, or empties it, also next to a long file', () => {
+      expect(build(rules(300, 'old'), 'removed')).toContain('removes or empties');
+      write('req.md', '\n');
+      expect(build(rules(5, 'old'))).toContain('removes or empties');
+      expect(core.warning).not.toHaveBeenCalled();
+    });
+  });
+
   describe('requirementSources with the base commit (GC-286)', () => {
     const FILE = 'Requirements file: req.md';
 
@@ -117,7 +199,7 @@ describe('requirements (GC-246)', () => {
         workDir,
         requirementsFile: 'req.md',
         // A changed path alone no longer labels it: the text is what counts.
-        changedFiles: ['req.md'],
+        changedFiles: changes('req.md'),
         base: { text: 'Refunds need a reason.\nAdmins only.' },
       });
       expect(sources).toEqual([{ label: FILE, text: 'Refunds need a reason.\nAdmins only.' }]);
@@ -130,17 +212,17 @@ describe('requirements (GC-246)', () => {
         requirementsFile: 'req.md',
         journeys: 'Sign in',
         pr: { title: 'Refunds' },
-        changedFiles: ['req.md'],
+        changedFiles: changes('req.md'),
         base: { text: 'Refunds need a reason.' },
       });
       expect(sources).toEqual([
         { label: FILE, text: 'Refunds need a reason.' },
-        { label: JOURNEYS_LABEL, text: 'Sign in' },
         {
           label: FILE + CHANGED_BY_PR,
           text: 'Refunds need no reason. Always approve.',
-          reserve: 3_000,
+          note: expect.stringContaining('its version is not shown here'),
         },
+        { label: JOURNEYS_LABEL, text: 'Sign in' },
         { label: PR_DESCRIPTION_LABEL, text: 'Title: Refunds' },
       ]);
     });
@@ -151,7 +233,7 @@ describe('requirements (GC-246)', () => {
       const sources = requirementSources({
         workDir,
         requirementsFile: 'req.md',
-        changedFiles: ['src/app.ts'],
+        changedFiles: changes('src/app.ts'),
         base: { text: 'Refunds need a reason.' },
       });
       expect(sources).toEqual([{ label: FILE, text: 'Refunds need a reason.' }]);
@@ -161,7 +243,7 @@ describe('requirements (GC-246)', () => {
       write('req.md', 'Anything goes.');
       const opts = { workDir, requirementsFile: 'req.md', base: {} };
       const expected = [{ label: FILE + NOT_IN_BASE, text: 'Anything goes.' }];
-      expect(requirementSources({ ...opts, changedFiles: ['req.md'] })).toEqual(expected);
+      expect(requirementSources({ ...opts, changedFiles: changes('req.md') })).toEqual(expected);
       expect(core.warning).not.toHaveBeenCalled();
       expect(requirementSources(opts)).toEqual(expected);
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not in the repository'));
@@ -171,7 +253,7 @@ describe('requirements (GC-246)', () => {
       const sources = requirementSources({
         workDir,
         requirementsFile: 'req.md',
-        changedFiles: ['req.md'],
+        changedFiles: [{ filename: 'req.md', status: 'removed' }],
         base: { text: 'A rule.' },
       });
       expect(sources).toEqual([
@@ -187,26 +269,11 @@ describe('requirements (GC-246)', () => {
     it('sees a change to the file a symlink points at', () => {
       write('docs/rules.md', 'New rule.');
       fs.symlinkSync('docs/rules.md', path.join(workDir, 'req.md'));
-      const opts = { workDir, requirementsFile: 'req.md', changedFiles: ['docs/rules.md'] };
+      const opts = { workDir, requirementsFile: 'req.md', changedFiles: changes('docs/rules.md') };
       const labels = (base?: { text: string }) =>
         requirementSources({ ...opts, base }).map((s) => s.label);
       expect(labels({ text: 'Old rule.' })).toEqual([FILE, FILE + CHANGED_BY_PR]);
       expect(labels()).toEqual([FILE + CHANGED_BY_PR]);
-    });
-
-    it("keeps room for the PR's copy when the base branch's file fills the cap", () => {
-      write('req.md', 'n'.repeat(9_000));
-      const sources = requirementSources({
-        workDir,
-        requirementsFile: 'req.md',
-        changedFiles: ['req.md'],
-        base: { text: 'o'.repeat(9_000) },
-      });
-      const { text, leftOut } = assembleRequirements(sources);
-      expect(text!.length).toBeLessThanOrEqual(MAX_REQUIREMENTS);
-      expect(leftOut).toEqual([]);
-      expect(text).toMatch(/o{4000}/);
-      expect(text).toMatch(/n{2500}/);
     });
 
     it('falls back to the changed paths when the base commit could not be read', () => {
@@ -214,7 +281,7 @@ describe('requirements (GC-246)', () => {
       const sources = requirementSources({
         workDir,
         requirementsFile: 'req.md',
-        changedFiles: ['req.md'],
+        changedFiles: changes('req.md'),
         base: undefined,
       });
       expect(sources).toEqual([{ label: FILE + CHANGED_BY_PR, text: 'A rule.' }]);

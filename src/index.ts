@@ -163,7 +163,7 @@ async function run(): Promise<void> {
         requirementsFile: config.requirementsFile,
         journeys: config.journeys,
         pr: config.prDescription ? { title: prContext.title, body: prContext.body } : undefined,
-        changedFiles: allFiles.map((f) => f.filename),
+        changedFiles: allFiles,
         base: await readBaseRequirementsFile(token, prContext, workDir, config.requirementsFile),
       });
 
