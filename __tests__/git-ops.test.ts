@@ -1,5 +1,5 @@
 import * as github from '@actions/github';
-import { commitNewFiles, commitTests } from '../src/git-ops';
+import { commitNewFiles, commitTests, readFromBranch } from '../src/git-ops';
 import { PRContext } from '../src/types';
 
 jest.mock('@actions/core');
@@ -88,6 +88,34 @@ describe('commitTests', () => {
     );
     expect(result).toHaveLength(2);
     expect(mockOctokit.rest.git.createBlob).toHaveBeenCalledTimes(2);
+  });
+
+  describe('readFromBranch', () => {
+    const { getContent } = mockOctokit.rest.repos;
+    const read = () => readFromBranch('mock-token', prContext, 'e2e/a.spec.ts');
+
+    it('gives the content on the branch, or null when it has no such file', async () => {
+      const content = Buffer.from('é').toString('base64');
+      getContent.mockResolvedValue({ data: { type: 'file', encoding: 'base64', content } });
+      expect(await read()).toBe('é');
+      expect(getContent).toHaveBeenCalledWith(expect.objectContaining({ ref: 'feature-branch' }));
+      getContent.mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
+      expect(await read()).toBeNull();
+    });
+
+    it.each([
+      ['a folder', []],
+      ['a link', { type: 'symlink', target: 'x' }],
+      ['a file over 1 MB', { type: 'file', encoding: 'none', content: '' }],
+    ])('throws for %s, so nothing is written there', async (_name, data) => {
+      getContent.mockResolvedValue({ data });
+      await expect(read()).rejects.toThrow('not a file that GreenCI can read');
+    });
+
+    it('throws when the API cannot say', async () => {
+      getContent.mockRejectedValue(Object.assign(new Error('Server Error'), { status: 500 }));
+      await expect(read()).rejects.toThrow('Server Error');
+    });
   });
 
   describe('commitNewFiles', () => {

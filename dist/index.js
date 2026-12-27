@@ -35485,6 +35485,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.commitTests = commitTests;
 exports.commitNewFiles = commitNewFiles;
+exports.readFromBranch = readFromBranch;
 exports.unchangedOnDefaultBranch = unchangedOnDefaultBranch;
 exports.createBootstrapPR = createBootstrapPR;
 const core = __importStar(__nccwpck_require__(7484));
@@ -35526,7 +35527,7 @@ async function commitNewFiles(token, prContext, files) {
     const fresh = [];
     const existing = [];
     for (const file of files) {
-        if (await existsAt(octokit, prContext, file.path, head))
+        if ((await entryAt(octokit, prContext, file.path, head)) !== null)
             existing.push(file.path);
         else
             fresh.push(file);
@@ -35583,20 +35584,35 @@ async function commitOnto(octokit, prContext, parent, files) {
     });
     core.info(`Committed ${files.length} test file(s) to ${prContext.branch}`);
 }
-/** Throws when the API cannot say, because the caller writes the file on false. */
-async function existsAt(octokit, prContext, relativePath, commitSha) {
+/**
+ * The file as the pull request's branch has it now, or null when it has none.
+ * The checkout can be older: "Re-run jobs" checks out the commit of the first run.
+ */
+async function readFromBranch(token, prContext, relativePath) {
+    const octokit = github.getOctokit(token);
+    const entry = await entryAt(octokit, prContext, relativePath, prContext.branch);
+    if (entry === null)
+        return null;
+    // A folder, a link, or a file over 1 MB, which comes without its content.
+    if (Array.isArray(entry) || entry.type !== 'file' || entry.encoding !== 'base64') {
+        throw new Error(`${relativePath} on the branch is not a file that GreenCI can read`);
+    }
+    return Buffer.from(entry.content, 'base64').toString('utf-8');
+}
+/** Null when the ref has nothing there. Throws when the API cannot say: callers write on null. */
+async function entryAt(octokit, prContext, relativePath, ref) {
     try {
-        await octokit.rest.repos.getContent({
+        const { data } = await octokit.rest.repos.getContent({
             owner: prContext.owner,
             repo: prContext.repo,
             path: relativePath.split(path.sep).join('/'),
-            ref: commitSha,
+            ref,
         });
-        return true;
+        return data;
     }
     catch (err) {
         if (err.status === 404)
-            return false;
+            return null;
         throw err;
     }
 }
@@ -35823,7 +35839,7 @@ async function run() {
             catch {
                 core.info('ℹ️ No PR context — skipping commit and PR comment (migration results are in the output)');
             }
-            const report = await (0, migrator_1.runMigration)(config, llmClient, workDir);
+            const report = await (0, migrator_1.runMigration)(config, llmClient, workDir, async (target) => token && prContext ? (0, git_ops_1.readFromBranch)(token, prContext, target) : null);
             // Runs each converted spec and heals the failing ones; a heal that
             // passes replaces the file. The commit below still takes every converted file.
             await (0, migration_verifier_1.runConvertedSpecs)(report, config, workDir, llmClient);
@@ -36836,8 +36852,11 @@ const REFINEMENT_TODO = '// TODO: The AI refinement failed, so only the conversi
  * still run and reported. Git cannot tell GreenCI's own file from one that
  * somebody edited since (an amended commit keeps GreenCI's message). So a
  * Cypress test that changes after its conversion is not converted again.
+ *
+ * `readFromBranch` gives a target's content on the pull request's branch, or
+ * null. It is asked about each target that the checkout does not have.
  */
-async function runMigration(config, llmClient, workDir) {
+async function runMigration(config, llmClient, workDir, readFromBranch = async () => null) {
     const startTime = Date.now();
     const cypressDir = path.resolve(workDir, config.cypressDir);
     // Before the scan: the names of the files behind a link would be reported.
@@ -36870,7 +36889,7 @@ async function runMigration(config, llmClient, workDir) {
                 notes: ['Not converted: another Cypress test has the same target. Rename one of the two'],
                 confidence: 0,
             }
-            : await convertFile(source, target, config, llmClient, workDir);
+            : await convertFile(source, target, config, llmClient, workDir, readFromBranch);
         results.push(result);
         const icon = result.status === 'converted' ? '✅' : result.status === 'needs-review' ? '⚠️' : '❌';
         core.info(result.status === 'skipped'
@@ -36915,7 +36934,13 @@ function conversionPaths(filePath, cypressDir, testDir, workDir) {
         target: path.relative(workDir, path.resolve(workDir, testDir, name)),
     };
 }
-async function convertFile(source, target, config, llmClient, workDir) {
+/** Writes a file that does not exist yet, and never through a link. */
+function writeNew(workDir, targetPath, code) {
+    (0, safe_paths_1.assertNoLinks)(workDir, targetPath);
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, code, { encoding: 'utf-8', flag: 'wx' });
+}
+async function convertFile(source, target, config, llmClient, workDir, readFromBranch) {
     const filePath = path.resolve(workDir, source);
     const targetPath = path.resolve(workDir, target);
     try {
@@ -36923,6 +36948,11 @@ async function convertFile(source, target, config, llmClient, workDir) {
         // make either path a link to any file on the runner.
         (0, safe_paths_1.assertNoLinks)(workDir, filePath);
         (0, safe_paths_1.assertNoLinks)(workDir, targetPath);
+        if (!fs.existsSync(targetPath)) {
+            const onBranch = await readFromBranch(target);
+            if (onBranch !== null)
+                writeNew(workDir, targetPath, onBranch);
+        }
         if (fs.existsSync(targetPath)) {
             return {
                 source,
@@ -36958,9 +36988,7 @@ async function convertFile(source, target, config, llmClient, workDir) {
             }
         }
         // Write converted file
-        (0, safe_paths_1.assertNoLinks)(workDir, targetPath);
-        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.writeFileSync(targetPath, finalCode, { encoding: 'utf-8', flag: 'wx' });
+        writeNew(workDir, targetPath, finalCode);
         // Determine status
         let status = 'converted';
         if (finalConfidence < 0.5 ||

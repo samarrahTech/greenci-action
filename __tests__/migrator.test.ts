@@ -215,6 +215,14 @@ describe('runMigration', () => {
       expect(report.files[1].code).toBe('');
     });
 
+    it('converts nothing when it cannot tell whether the branch has the file', async () => {
+      const report = await runMigration(mockConfig, mockLLMClient, work, async () => {
+        throw new Error('Server Error');
+      });
+      expect(report.files[0].status).toBe('failed');
+      expect(real.existsSync(path.join(work, 'e2e/login.spec.ts'))).toBe(false);
+    });
+
     it('takes an empty LLM answer for a failed refinement', async () => {
       (mockLLMClient.migrateTest as jest.Mock).mockResolvedValue(' ');
       const { files } = await migrate();

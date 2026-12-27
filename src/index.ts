@@ -5,7 +5,7 @@ import { getPRContext, getChangedFiles, filterTestableFiles } from './diff-parse
 import { buildChangeContext } from './context-builder';
 import { createLLMClient } from './llm-client';
 import { generateAndRunTests, runExistingSuite, type RunState } from './test-generator';
-import { commitNewFiles, commitTests } from './git-ops';
+import { commitNewFiles, commitTests, readFromBranch } from './git-ops';
 import { postComment, postReport } from './pr-reporter';
 import { runMigration, buildMigrationReportBody, countByStatus } from './migrator';
 import { MIGRATION_COMMENT_MARKER, hasConvertedSpec } from './migration-reporter';
@@ -66,7 +66,9 @@ async function run(): Promise<void> {
         );
       }
 
-      const report = await runMigration(config, llmClient, workDir);
+      const report = await runMigration(config, llmClient, workDir, async (target) =>
+        token && prContext ? readFromBranch(token, prContext, target) : null
+      );
       // Runs each converted spec and heals the failing ones; a heal that
       // passes replaces the file. The commit below still takes every converted file.
       await runConvertedSpecs(report, config, workDir, llmClient);

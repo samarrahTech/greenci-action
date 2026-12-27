@@ -59,7 +59,7 @@ export async function commitNewFiles(
   const fresh: FileToCommit[] = [];
   const existing: string[] = [];
   for (const file of files) {
-    if (await existsAt(octokit, prContext, file.path, head)) existing.push(file.path);
+    if ((await entryAt(octokit, prContext, file.path, head)) !== null) existing.push(file.path);
     else fresh.push(file);
   }
   await commitOnto(octokit, prContext, head, fresh);
@@ -124,23 +124,37 @@ async function commitOnto(
   core.info(`Committed ${files.length} test file(s) to ${prContext.branch}`);
 }
 
-/** Throws when the API cannot say, because the caller writes the file on false. */
-async function existsAt(
-  octokit: Octokit,
+/**
+ * The file as the pull request's branch has it now, or null when it has none.
+ * The checkout can be older: "Re-run jobs" checks out the commit of the first run.
+ */
+export async function readFromBranch(
+  token: string,
   prContext: PRContext,
-  relativePath: string,
-  commitSha: string
-): Promise<boolean> {
+  relativePath: string
+): Promise<string | null> {
+  const octokit = github.getOctokit(token);
+  const entry = await entryAt(octokit, prContext, relativePath, prContext.branch);
+  if (entry === null) return null;
+  // A folder, a link, or a file over 1 MB, which comes without its content.
+  if (Array.isArray(entry) || entry.type !== 'file' || entry.encoding !== 'base64') {
+    throw new Error(`${relativePath} on the branch is not a file that GreenCI can read`);
+  }
+  return Buffer.from(entry.content, 'base64').toString('utf-8');
+}
+
+/** Null when the ref has nothing there. Throws when the API cannot say: callers write on null. */
+async function entryAt(octokit: Octokit, prContext: PRContext, relativePath: string, ref: string) {
   try {
-    await octokit.rest.repos.getContent({
+    const { data } = await octokit.rest.repos.getContent({
       owner: prContext.owner,
       repo: prContext.repo,
       path: relativePath.split(path.sep).join('/'),
-      ref: commitSha,
+      ref,
     });
-    return true;
+    return data;
   } catch (err) {
-    if ((err as { status?: number }).status === 404) return false;
+    if ((err as { status?: number }).status === 404) return null;
     throw err;
   }
 }

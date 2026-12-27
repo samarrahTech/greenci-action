@@ -54,7 +54,8 @@ function fakeGitHub() {
       repos: {
         getContent: async ({ path: p }: { path: string }) => {
           if (!branch.has(p)) throw Object.assign(new Error('Not Found'), { status: 404 });
-          return { data: { type: 'file' } };
+          const content = Buffer.from(branch.get(p) ?? '').toString('base64');
+          return { data: { type: 'file', encoding: 'base64', content } };
         },
       },
       git: {
@@ -75,11 +76,14 @@ function fakeGitHub() {
   };
 }
 
-/** Checks out the branch and runs the action on it. */
-async function push(cypressDir = 'cypress/e2e'): Promise<Record<string, string>> {
+/** Checks out the branch, or an older state of it, and runs the action on it. */
+async function push(
+  cypressDir = 'cypress/e2e',
+  checkout = branch
+): Promise<Record<string, string>> {
   jest.clearAllMocks();
   fs.rmSync(workDir, { recursive: true, force: true });
-  for (const [p, content] of branch) {
+  for (const [p, content] of checkout) {
     fs.mkdirSync(path.dirname(path.join(workDir, p)), { recursive: true });
     fs.writeFileSync(path.join(workDir, p), content);
   }
@@ -185,6 +189,22 @@ describe('migrate, from push to push', () => {
     expect(branch.get('e2e/a.spec.ts')).toBe("// converted\ncy.contains('PASS')");
     expect(branch.get('e2e/b.spec.ts')).toBe('pushed by hand');
     expect(comments[0].body).toContain('Added to the branch while this run was going');
+  });
+
+  it('gives the same result when the job is run again on the old commit', async () => {
+    branch.set('cypress/e2e/bad.cy.ts', "cy.contains('x')");
+    branch.set('cypress/e2e/good.cy.ts', "cy.contains('PASS')");
+    const old = new Map(branch);
+    expect(await push()).toMatchObject({ 'tests-passed': '1', 'tests-failed': '1' });
+    const after = new Map(branch);
+
+    expect(await push('cypress/e2e', old)).toMatchObject({
+      'tests-passed': '1',
+      'tests-failed': '1',
+    });
+    expect(branch).toEqual(after);
+    expect(healTest).not.toHaveBeenCalled();
+    expect(comments[0].body).toContain('(from `cypress/e2e/bad.cy.ts`): ❌ still failing');
   });
 
   it('commits a heal that passes', async () => {
