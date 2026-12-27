@@ -5,13 +5,18 @@ import { ActionConfig, ILLMClient, MigrationReport, MigrationResult } from './ty
 import { scanCypressDirectory, parseCypressFile } from './cypress-parser';
 import { convertCypressToPlaywright } from './playwright-converter';
 import { buildMigrationReportBody } from './migration-reporter';
-import { assertSafeToWrite, isInsideRoot } from './safe-paths';
+import { assertNoLinks } from './safe-paths';
+
+const REFINEMENT_TODO =
+  '// TODO: The AI refinement failed, so only the conversion rules were applied. ' +
+  'To try again, delete this file and run the migration again.';
 
 /**
  * A target file that already exists is never replaced, whoever wrote it: its
- * Cypress test is reported as skipped. Git cannot tell GreenCI's own file from
- * one that somebody edited since (an amended commit keeps GreenCI's message).
- * So a Cypress test that changes after its conversion is not converted again.
+ * Cypress test is reported as skipped, with the file's code, so that the file is
+ * still run and reported. Git cannot tell GreenCI's own file from one that
+ * somebody edited since (an amended commit keeps GreenCI's message). So a
+ * Cypress test that changes after its conversion is not converted again.
  */
 export async function runMigration(
   config: ActionConfig,
@@ -20,7 +25,9 @@ export async function runMigration(
 ): Promise<MigrationReport> {
   const startTime = Date.now();
   const cypressDir = path.resolve(workDir, config.cypressDir);
-  const targetDir = path.resolve(workDir, config.testDir);
+
+  // Before the scan: the names of the files behind a link would be reported.
+  assertNoLinks(workDir, cypressDir);
 
   core.info(`📂 Scanning Cypress directory: ${cypressDir}`);
   const cypressFiles = scanCypressDirectory(cypressDir);
@@ -39,14 +46,22 @@ export async function runMigration(
 
   core.info(`Found ${cypressFiles.length} Cypress test file(s)`);
 
-  // Ensure target directory exists
-  fs.mkdirSync(targetDir, { recursive: true });
-
   const results: MigrationResult[] = [];
 
   for (const filePath of cypressFiles) {
     core.info(`🔄 Converting: ${path.relative(workDir, filePath)}`);
-    const result = await convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir);
+    const { source, target } = conversionPaths(filePath, cypressDir, config.testDir, workDir);
+    const taken = results.some((r) => r.target === target && r.status !== 'failed');
+    const result: MigrationResult = taken
+      ? {
+          source,
+          target,
+          code: '',
+          status: 'skipped',
+          notes: ['Not converted: another Cypress test has the same target. Rename one of the two'],
+          confidence: 0,
+        }
+      : await convertFile(source, target, config, llmClient, workDir);
     results.push(result);
 
     const icon =
@@ -60,9 +75,7 @@ export async function runMigration(
 
   const report: MigrationReport = {
     totalFiles: cypressFiles.length,
-    converted: results.filter((r) => r.status === 'converted').length,
-    needsReview: results.filter((r) => r.status === 'needs-review').length,
-    failed: results.filter((r) => r.status === 'failed').length,
+    ...countByStatus(results),
     files: results,
     duration: Date.now() - startTime,
   };
@@ -77,43 +90,64 @@ export async function runMigration(
   return report;
 }
 
-async function convertFile(
+export function countByStatus(
+  files: MigrationResult[]
+): Pick<MigrationReport, 'converted' | 'needsReview' | 'failed'> {
+  const count = (status: MigrationResult['status']) =>
+    files.filter((f) => f.status === status).length;
+  return {
+    converted: count('converted'),
+    needsReview: count('needs-review'),
+    failed: count('failed'),
+  };
+}
+
+/** The Cypress file and its Playwright target, both from `workDir`: *.cy.ts becomes *.spec.ts. */
+function conversionPaths(
   filePath: string,
   cypressDir: string,
-  targetDir: string,
+  testDir: string,
+  workDir: string
+): { source: string; target: string } {
+  let name = path
+    .relative(cypressDir, filePath)
+    .replace(/\.cy\.(ts|js)x?$/, '.spec.$1')
+    .replace(/\.spec\.(ts|js)x?$/, '.spec.$1');
+  // resolveTestPath, which finds the file to run and to heal, drops a leading
+  // test-dir. A target that kept it (e2e/e2e/a.spec.ts) would mean one file
+  // here and another one there.
+  while (name.startsWith(`${testDir}/`)) name = name.slice(testDir.length + 1);
+  return {
+    source: path.relative(workDir, filePath),
+    target: path.relative(workDir, path.resolve(workDir, testDir, name)),
+  };
+}
+
+async function convertFile(
+  source: string,
+  target: string,
   config: ActionConfig,
   llmClient: ILLMClient,
   workDir: string
 ): Promise<MigrationResult> {
-  const relativePath = path.relative(cypressDir, filePath);
-  // Convert filename: *.cy.ts → *.spec.ts
-  const targetFilename = relativePath
-    .replace(/\.cy\.(ts|js)x?$/, '.spec.$1')
-    .replace(/\.spec\.(ts|js)x?$/, '.spec.$1');
-  const targetPath = path.join(targetDir, targetFilename);
-  const source = path.relative(workDir, filePath);
-  const target = path.relative(workDir, targetPath);
+  const filePath = path.resolve(workDir, source);
+  const targetPath = path.resolve(workDir, target);
 
   try {
-    // lstat, so a dangling symlink counts as existing.
-    if (fs.lstatSync(targetPath, { throwIfNoEntry: false })) {
+    // The content goes to the LLM and into a commit, and the pull request can
+    // make either path a link to any file on the runner.
+    assertNoLinks(workDir, filePath);
+    assertNoLinks(workDir, targetPath);
+
+    if (fs.existsSync(targetPath)) {
       return {
         source,
         target,
-        code: '',
+        code: fs.readFileSync(targetPath, 'utf-8'),
         status: 'skipped',
-        notes: ['Target file already exists; left as it is'],
+        notes: ['A file is already there; not changed'],
         confidence: 0,
       };
-    }
-
-    // The content goes to the LLM and into a commit, and the pull request can
-    // make this path a link to any file on the runner.
-    if (
-      fs.lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink() ||
-      !isInsideRoot(workDir, filePath)
-    ) {
-      throw new Error('it is a symbolic link or lies outside the repository');
     }
 
     const fileInfo = parseCypressFile(filePath);
@@ -134,21 +168,22 @@ async function convertFile(
       try {
         core.info(`  🤖 Sending to LLM for refinement...`);
         const refined = await llmClient.migrateTest(fileInfo.rawSource, staticCode, config);
-        if (refined && refined.trim().length > 0) {
-          finalCode = refined;
-          finalConfidence = Math.min(1, staticConfidence + 0.15);
-          allNotes.push('LLM refinement applied');
-        }
+        if (!refined?.trim()) throw new Error('the answer was empty');
+        finalCode = refined;
+        finalConfidence = Math.min(1, staticConfidence + 0.15);
+        allNotes.push('LLM refinement applied');
       } catch (error) {
         core.warning(`  LLM refinement failed: ${error}. Using static conversion.`);
-        allNotes.push('LLM refinement failed, using static conversion only');
+        // Later runs do not convert this file again, so the file itself says it.
+        finalCode = `${REFINEMENT_TODO}\n${staticCode}`;
+        allNotes.unshift('TODO: LLM refinement failed, using static conversion only');
       }
     }
 
     // Write converted file
+    assertNoLinks(workDir, targetPath);
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    assertSafeToWrite(targetDir, targetPath);
-    fs.writeFileSync(targetPath, finalCode, 'utf-8');
+    fs.writeFileSync(targetPath, finalCode, { encoding: 'utf-8', flag: 'wx' });
 
     // Determine status
     let status: MigrationResult['status'] = 'converted';
@@ -163,6 +198,7 @@ async function convertFile(
       source,
       target,
       code: finalCode,
+      original: fileInfo.rawSource,
       status,
       notes: allNotes,
       confidence: finalConfidence,

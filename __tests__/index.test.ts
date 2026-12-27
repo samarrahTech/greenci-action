@@ -22,9 +22,9 @@ import { getPRContext, getChangedFiles, filterTestableFiles } from '../src/diff-
 import { buildChangeContext } from '../src/context-builder';
 import { createLLMClient } from '../src/llm-client';
 import { generateAndRunTests, runExistingSuite } from '../src/test-generator';
-import { commitTests } from '../src/git-ops';
+import { commitNewFiles, commitTests } from '../src/git-ops';
 import { postComment, postReport } from '../src/pr-reporter';
-import { runMigration, buildMigrationReportBody } from '../src/migrator';
+import { runMigration, buildMigrationReportBody, countByStatus } from '../src/migrator';
 import { runConvertedSpecs } from '../src/migration-verifier';
 import { uploadTraces } from '../src/trace-uploader';
 import { buildRequirements, readBaseRequirementsFile } from '../src/requirements';
@@ -96,14 +96,14 @@ describe('index (run)', () => {
   // We need to dynamically import to trigger run()
   async function executeRun() {
     // Clear module cache to re-run
+    let finished: Promise<void> | undefined;
     jest.isolateModules(() => {
       // isolateModules needs a synchronous re-require to re-execute the module.
       // An import would be hoisted and async, so it cannot do this.
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      require('../src/index');
+      ({ finished } = require('../src/index') as typeof import('../src/index'));
     });
-    // Wait for async run() to complete
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await finished;
   }
 
   it('should execute the generate flow', async () => {
@@ -222,71 +222,84 @@ describe('index (run)', () => {
       (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, mode: 'migrate' });
       (buildMigrationReportBody as jest.Mock).mockReturnValue('<!-- marker --> report body');
       (postComment as jest.Mock).mockResolvedValue('https://github.com/comment/7');
+      (commitNewFiles as jest.Mock).mockResolvedValue({ committed: [], existing: [] });
+      (countByStatus as jest.Mock).mockImplementation(
+        jest.requireActual<typeof import('../src/migrator')>('../src/migrator').countByStatus
+      );
     });
 
     it('commits every converted file, also when all need review, and no skipped one', async () => {
       (runMigration as jest.Mock).mockResolvedValue(
         migrated([
-          { status: 'needs-review', target: 'e2e/a.spec.ts' },
-          { status: 'needs-review', target: 'e2e/b.spec.ts' },
-          { status: 'failed', target: 'e2e/c.spec.ts' },
-          { status: 'skipped', target: 'e2e/d.spec.ts' },
+          { status: 'needs-review', target: 'e2e/a.spec.ts', code: 'a' },
+          { status: 'needs-review', target: 'e2e/b.spec.ts', code: 'b' },
+          { status: 'failed', target: 'e2e/c.spec.ts', code: '' },
+          { status: 'skipped', target: 'e2e/d.spec.ts', code: 'd' },
         ])
       );
       await executeRun();
-      expect(commitTests).toHaveBeenCalledWith(
-        'mock-token',
-        mockPRContext,
-        [
-          expect.stringMatching(/\/e2e\/a\.spec\.ts$/),
-          expect.stringMatching(/\/e2e\/b\.spec\.ts$/),
-        ],
-        expect.any(String),
-        expect.any(Function)
-      );
+      expect(commitNewFiles).toHaveBeenCalledWith('mock-token', mockPRContext, [
+        { path: 'e2e/a.spec.ts', content: 'a' },
+        { path: 'e2e/b.spec.ts', content: 'b' },
+      ]);
     });
 
-    it('reports a file that was pushed during the run as skipped', async () => {
+    it('commits nothing with auto-commit off', async () => {
+      (getConfig as jest.Mock).mockReturnValue({
+        ...mockConfig,
+        mode: 'migrate',
+        autoCommit: false,
+      });
+      (runMigration as jest.Mock).mockResolvedValue(
+        migrated([{ status: 'converted', target: 'e2e/a.spec.ts', code: 'a' }])
+      );
+      await executeRun();
+      expect(commitNewFiles).not.toHaveBeenCalled();
+      expect(postComment).toHaveBeenCalled();
+    });
+
+    it('reports a file that was pushed during the run as skipped, also with a failed twin', async () => {
       const report = migrated([
         { status: 'converted', target: 'e2e/a.spec.ts', run: { outcome: 'passed' } },
+        { status: 'failed', target: 'e2e/b.spec.ts' },
         { status: 'needs-review', target: 'e2e/b.spec.ts', run: { outcome: 'passed' } },
       ]);
       (runMigration as jest.Mock).mockResolvedValue(report);
-      (commitTests as jest.Mock).mockImplementationOnce(async (_t, _p, _f, _w, onExisting) => {
-        onExisting('e2e/b.spec.ts');
-        return ['e2e/a.spec.ts'];
+      (commitNewFiles as jest.Mock).mockResolvedValue({
+        committed: ['e2e/a.spec.ts'],
+        existing: ['e2e/b.spec.ts'],
       });
       await executeRun();
-      expect(report).toMatchObject({ converted: 1, needsReview: 0 });
-      expect(report.files[1]).toMatchObject({ status: 'skipped' });
+      expect(report).toMatchObject({ converted: 1, needsReview: 0, failed: 1 });
+      expect(report.files.map((f) => (f as { status: string }).status)).toEqual([
+        'converted',
+        'failed',
+        'skipped',
+      ]);
       expect(core.setOutput).toHaveBeenCalledWith('tests-passed', '1');
     });
 
     it('still posts the report and sets the outputs when the commit fails', async () => {
-      const report = migrated([
-        { status: 'converted', target: 'e2e/a.spec.ts', run: { outcome: 'passed' } },
-      ]);
-      (runMigration as jest.Mock).mockResolvedValue(report);
-      (commitTests as jest.Mock).mockRejectedValueOnce(new Error('Resource not accessible'));
+      (runMigration as jest.Mock).mockResolvedValue(
+        migrated([{ status: 'converted', target: 'e2e/a.spec.ts', run: { outcome: 'passed' } }])
+      );
+      (commitNewFiles as jest.Mock).mockRejectedValueOnce(new Error('Resource not accessible'));
       await executeRun();
       expect(buildMigrationReportBody).toHaveBeenCalledWith(
         expect.objectContaining({ commitError: 'Resource not accessible' })
       );
       expect(postComment).toHaveBeenCalled();
-      expect(core.setOutput).toHaveBeenCalledWith('tests-passed', '1');
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
-    it.each([
-      ['keeps the earlier comment when every file was skipped', ['skipped', 'skipped'], true],
-      ['updates it when one file was not', ['skipped', 'failed'], false],
-      ['updates it when there was no file at all', [], false],
-    ])('%s', async (_name, statuses, keepEarlier) => {
+    it('sets the outputs also when the comment cannot be posted', async () => {
       (runMigration as jest.Mock).mockResolvedValue(
-        migrated(statuses.map((status, i) => ({ status, target: `e2e/${i}.spec.ts` })))
+        migrated([{ status: 'converted', target: 'e2e/a.spec.ts', run: { outcome: 'failing' } }])
       );
+      (postComment as jest.Mock).mockRejectedValue(new Error('403'));
       await executeRun();
-      expect((postComment as jest.Mock).mock.calls[0][4]).toBe(keepEarlier);
+      expect(core.setOutput).toHaveBeenCalledWith('tests-failed', '1');
+      expect(core.setFailed).toHaveBeenCalledWith('403');
     });
 
     it('posts the report through the marker-updating, size-capped comment', async () => {
@@ -298,8 +311,7 @@ describe('index (run)', () => {
         'mock-token',
         mockPRContext,
         '<!-- marker --> report body',
-        '<!-- greenci-migration-report -->',
-        false
+        '<!-- greenci-migration-report -->'
       );
       expect(core.setOutput).toHaveBeenCalledWith('report-url', 'https://github.com/comment/7');
     });

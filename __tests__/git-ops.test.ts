@@ -1,5 +1,5 @@
 import * as github from '@actions/github';
-import { commitTests } from '../src/git-ops';
+import { commitNewFiles, commitTests } from '../src/git-ops';
 import { PRContext } from '../src/types';
 
 jest.mock('@actions/core');
@@ -90,31 +90,48 @@ describe('commitTests', () => {
     expect(mockOctokit.rest.git.createBlob).toHaveBeenCalledTimes(2);
   });
 
-  describe('with onExisting', () => {
+  describe('commitNewFiles', () => {
     const { getContent } = mockOctokit.rest.repos;
-    const files = ['/work/e2e/a.spec.ts', '/work/e2e/b.spec.ts'];
+    const files = [
+      { path: 'e2e/a.spec.ts', content: 'a in memory' },
+      { path: 'e2e/b.spec.ts', content: 'b in memory' },
+    ];
+    const missing = () => Object.assign(new Error('Not Found'), { status: 404 });
 
     it('commits only the files the branch does not have at its current commit', async () => {
       getContent.mockImplementation(async ({ path }: { path: string }) => {
         if (path === 'e2e/a.spec.ts') return { data: { type: 'file' } };
-        throw Object.assign(new Error('Not Found'), { status: 404 });
+        throw missing();
       });
-      const existing: string[] = [];
-      const result = await commitTests('mock-token', prContext, files, '/work', (p) =>
-        existing.push(p)
-      );
-      expect(result).toEqual(['e2e/b.spec.ts']);
-      expect(existing).toEqual(['e2e/a.spec.ts']);
+      expect(await commitNewFiles('mock-token', prContext, files)).toEqual({
+        committed: ['e2e/b.spec.ts'],
+        existing: ['e2e/a.spec.ts'],
+      });
       expect(getContent).toHaveBeenCalledWith(expect.objectContaining({ ref: 'ref-sha' }));
+      expect(mockOctokit.rest.git.createCommit).toHaveBeenCalledWith(
+        expect.objectContaining({ parents: ['ref-sha'] })
+      );
       const { tree } = mockOctokit.rest.git.createTree.mock.calls[0][0];
       expect(tree.map((t: { path: string }) => t.path)).toEqual(['e2e/b.spec.ts']);
     });
 
+    it('commits the given content and never reads the disk', async () => {
+      getContent.mockRejectedValue(missing());
+      await commitNewFiles('mock-token', prContext, files);
+      expect(mockReadFileSync).not.toHaveBeenCalled();
+      const sent = mockOctokit.rest.git.createBlob.mock.calls.map((c) => c[0].content);
+      expect(sent).toEqual(['a in memory', 'b in memory']);
+    });
+
+    it('makes no commit when the branch has every file', async () => {
+      getContent.mockResolvedValue({ data: { type: 'file' } });
+      await commitNewFiles('mock-token', prContext, files);
+      expect(mockOctokit.rest.git.createCommit).not.toHaveBeenCalled();
+    });
+
     it('commits nothing when it cannot tell whether a file exists', async () => {
       getContent.mockRejectedValue(Object.assign(new Error('Server Error'), { status: 500 }));
-      await expect(commitTests('mock-token', prContext, files, '/work', jest.fn())).rejects.toThrow(
-        'Server Error'
-      );
+      await expect(commitNewFiles('mock-token', prContext, files)).rejects.toThrow('Server Error');
       expect(mockOctokit.rest.git.updateRef).not.toHaveBeenCalled();
     });
   });

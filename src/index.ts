@@ -5,9 +5,9 @@ import { getPRContext, getChangedFiles, filterTestableFiles } from './diff-parse
 import { buildChangeContext } from './context-builder';
 import { createLLMClient } from './llm-client';
 import { generateAndRunTests, runExistingSuite, type RunState } from './test-generator';
-import { commitTests } from './git-ops';
+import { commitNewFiles, commitTests } from './git-ops';
 import { postComment, postReport } from './pr-reporter';
-import { runMigration, buildMigrationReportBody } from './migrator';
+import { runMigration, buildMigrationReportBody, countByStatus } from './migrator';
 import { MIGRATION_COMMENT_MARKER, hasConvertedSpec } from './migration-reporter';
 import { runConvertedSpecs } from './migration-verifier';
 import { uploadTraces } from './trace-uploader';
@@ -73,45 +73,34 @@ async function run(): Promise<void> {
 
       // Commit converted tests if auto-commit is on: every converted file,
       // needs-review ones included.
-      const convertedPaths = report.files
-        .filter(hasConvertedSpec)
-        .map((f) => `${workDir}/${f.target}`);
-      if (config.autoCommit && token && convertedPaths.length > 0 && prContext) {
+      const converted = report.files.filter(hasConvertedSpec);
+      if (config.autoCommit && token && converted.length > 0 && prContext) {
         core.info('📝 Committing converted tests...');
         try {
-          await commitTests(token, prContext, convertedPaths, workDir, (target) => {
-            // Pushed after this run's checkout: reported like one that was in it.
-            const file = report.files.find((f) => f.target === target);
-            if (!file) return;
-            report[file.status === 'converted' ? 'converted' : 'needsReview']--;
+          const { existing } = await commitNewFiles(
+            token,
+            prContext,
+            converted.map((f) => ({ path: f.target, content: f.code }))
+          );
+          // This run's result is about its own conversion, which is dropped.
+          for (const file of converted.filter((f) => existing.includes(f.target))) {
             file.status = 'skipped';
-            file.notes = ['Target file was added to the branch during the run; left as it is'];
+            file.notes = ['Added to the branch while this run was going; not changed, not run'];
+            file.code = '';
             delete file.run;
-          });
+          }
+          Object.assign(report, countByStatus(report.files));
         } catch (err) {
-          // The report is the only other place the conversion shows up.
+          // The converted files are lost with the runner: say so in the report.
           report.commitError = err instanceof Error ? err.message : String(err);
           core.warning(`Could not commit the converted tests: ${report.commitError}`);
         }
       }
 
-      // Post the migration report as a PR comment, or update the last run's. A
-      // run that only skipped has nothing to add to the run that converted.
-      if (token && prContext) {
-        const onlySkipped =
-          report.files.length > 0 && report.files.every((f) => f.status === 'skipped');
-        const reportUrl = await postComment(
-          token,
-          prContext,
-          buildMigrationReportBody(report),
-          MIGRATION_COMMENT_MARKER,
-          onlySkipped
-        );
-        core.setOutput('report-url', reportUrl);
-      }
-
-      // Passed: specs that passed their run, first time or once healed.
-      // Failed: specs that still fail, plus files that could not be converted.
+      // Passed: specs that passed their run, first time or once healed, and
+      // files already at a target that passed. Failed: the same that did not
+      // pass, plus files that could not be converted. Set before the comment,
+      // which needs a permission of its own.
       const ran = (...o: MigrationRun['outcome'][]) =>
         report.files.filter((f) => f.run && o.includes(f.run.outcome)).length;
       const passed = ran('passed', 'healed');
@@ -119,6 +108,17 @@ async function run(): Promise<void> {
       core.setOutput('tests-generated', String(report.totalFiles));
       core.setOutput('tests-passed', String(passed));
       core.setOutput('tests-failed', String(failed));
+
+      // Post the migration report as a PR comment, or update the last run's.
+      if (token && prContext) {
+        const reportUrl = await postComment(
+          token,
+          prContext,
+          buildMigrationReportBody(report),
+          MIGRATION_COMMENT_MARKER
+        );
+        core.setOutput('report-url', reportUrl);
+      }
 
       core.info(
         `🌱 GreenCI migration complete: ${report.converted + report.needsReview}/${report.totalFiles} files converted, ` +
@@ -265,4 +265,5 @@ async function run(): Promise<void> {
   }
 }
 
-run();
+/** Settles when the run is over; the tests wait for it. */
+export const finished = run();

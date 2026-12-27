@@ -194,8 +194,8 @@ export function leftovers(code: string): {
   todoCount: number;
 } {
   const notes: string[] = [];
-  const remainingCy = code.match(/cy\.\w+/g) || [];
-  const remainingCypressEnv = code.match(/Cypress\.\w+/g) || [];
+  const remainingCy = code.match(/\bcy\.\w+/g) || [];
+  const remainingCypressEnv = code.match(/\bCypress\.\w+/g) || [];
   if (remainingCy.length > 0) {
     notes.push(`Unconverted Cypress commands: ${[...new Set(remainingCy)].join(', ')}`);
   }
@@ -218,7 +218,7 @@ export function convertCypressToPlaywright(source: string): {
   let code = source;
 
   // Count total Cypress patterns for confidence scoring
-  const cypressPatternCount = (code.match(/cy\.\w+/g) || []).length;
+  const cypressPatternCount = (code.match(/\bcy\.\w+/g) || []).length;
   const cypressEnvCount = (code.match(/Cypress\.env/g) || []).length;
   const totalCypressPatterns = cypressPatternCount + cypressEnvCount;
 

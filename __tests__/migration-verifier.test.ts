@@ -143,10 +143,7 @@ describe('runConvertedSpecs', () => {
       file('e2e/login.spec.ts', 'converted', 'converted login'),
       file('e2e/cart.spec.ts', 'needs-review', 'converted cart'),
     ]);
-    const cypress = path.join(workDir, 'cypress/e2e');
-    fs.mkdirSync(cypress, { recursive: true });
-    fs.writeFileSync(path.join(cypress, 'login.cy.ts'), "cy.contains('Welcome back')");
-    // cart.cy.ts is not on disk: its heal goes without one.
+    report.files[0].original = "cy.contains('Welcome back')";
     (runTests as jest.Mock)
       .mockResolvedValueOnce([
         { filename: 'login.spec.ts', passed: false, duration: 1, error: 'e1' },
@@ -168,6 +165,43 @@ describe('runConvertedSpecs', () => {
     expect(calls[0].context.requirements).toContain("cy.contains('Welcome back')");
     expect(calls[1].context.requirements).toBeUndefined();
     expect(report.files.map((f) => f.run?.outcome)).toEqual(['healed', 'healed']);
+  });
+
+  it('runs a file that was already there, but never heals or changes it', async () => {
+    const report = reportOf([
+      file('e2e/login.spec.ts', 'skipped', 'mine'),
+      file('e2e/new.spec.ts', 'converted'),
+      // No code: nothing to run, for example a second test with the same target.
+      { ...file('e2e/twin.spec.ts', 'skipped'), code: '' },
+    ]);
+    (runTests as jest.Mock).mockResolvedValueOnce([
+      { filename: 'login.spec.ts', passed: false, duration: 1, error: 'locator not found' },
+      { filename: 'new.spec.ts', passed: true, duration: 1 },
+    ]);
+
+    await runConvertedSpecs(report, config, workDir, llm);
+
+    expect((runTests as jest.Mock).mock.calls[0][0]).toHaveLength(2);
+    expect(llm.healTest).not.toHaveBeenCalled();
+    expect(onDisk('e2e/login.spec.ts')).toBe('mine');
+    expect(report.files.map((f) => f.run?.outcome)).toEqual(['failing', 'passed', undefined]);
+    expect(report.files[0].run?.error).toContain('locator not found');
+  });
+
+  it('does not put code back through a link that a spec left at its path', async () => {
+    const report = reportOf([file('e2e/login.spec.ts', 'converted', 'converted code')]);
+    const outside = path.join(workDir, 'outside.txt');
+    fs.writeFileSync(outside, 'keep');
+    (runTests as jest.Mock).mockImplementationOnce(async () => {
+      fs.rmSync(path.join(workDir, 'e2e/login.spec.ts'));
+      fs.symlinkSync(outside, path.join(workDir, 'e2e/login.spec.ts'));
+      return [{ filename: 'login.spec.ts', passed: false, duration: 1, error: 'e' }];
+    });
+
+    await runConvertedSpecs(report, { ...config, maxRetries: 0 }, workDir, llm);
+
+    expect(fs.readFileSync(outside, 'utf-8')).toBe('keep');
+    expect(report.files[0].code).toBe('converted code');
   });
 
   it('flags a suspected app bug and does not heal it', async () => {

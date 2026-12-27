@@ -7,6 +7,7 @@ import {
   GeneratedTest,
   ILLMClient,
   MigrationReport,
+  MigrationResult,
   MigrationRun,
   SuspectedBug,
   TestResult,
@@ -23,7 +24,8 @@ import { healFailedTests, type HealingOutcome } from './self-healer';
 import { AUTH_FAILURE_REASON, type AuthFailureKind } from './auth-scaffold';
 import { emptyChangeContext } from './context-builder';
 import { assembleRequirements } from './requirements';
-import { hasConvertedSpec } from './migration-reporter';
+import { hasConvertedSpec, isExisting } from './migration-reporter';
+import { assertNoLinks } from './safe-paths';
 
 const MAX_RUN_ERROR = 1_000;
 
@@ -33,7 +35,9 @@ const MAX_RUN_ERROR = 1_000;
  * heals each, a suspected app bug is flagged and not healed, and nothing is
  * healed when the app does not answer. A heal that passes replaces the
  * converted file on disk; every other file keeps its converted code. What
- * gets committed does not change: every converted file. A failure to set up
+ * gets committed does not change: every converted file. A file that was already
+ * at a target is run too, but never healed, so the report and the outputs of a
+ * later run still cover what an earlier run converted. A failure to set up
  * Playwright leaves the files without a run result.
  */
 export async function runConvertedSpecs(
@@ -42,7 +46,7 @@ export async function runConvertedSpecs(
   workDir: string,
   llmClient: ILLMClient
 ): Promise<void> {
-  const files = report.files.filter(hasConvertedSpec);
+  const files = report.files.filter((f) => hasConvertedSpec(f) || (isExisting(f) && f.code));
   if (files.length === 0) return;
 
   try {
@@ -105,8 +109,9 @@ async function verify(
     for (const { i, test, result } of failing) {
       const one = await healFailedTests(
         [{ test, result }],
-        healContext(workDir, files[i].source),
-        config,
+        healContext(files[i]),
+        // No attempts still tells an app that is down or a sign-in block apart.
+        isExisting(files[i]) ? { ...config, maxRetries: 0 } : config,
         llmClient,
         workDir,
         undefined,
@@ -173,16 +178,15 @@ async function verify(
  * requirements block, so a heal keeps testing what the Cypress spec tested
  * (the heal prompts say never to change an assertion against requirements).
  */
-function healContext(workDir: string, source: string): ChangeContext {
+function healContext({ source, original }: MigrationResult): ChangeContext {
   const context = emptyChangeContext('migrate: specs converted from Cypress to Playwright');
-  const original = readOrNull(workDir, source)?.trim();
-  if (original) {
+  if (original?.trim()) {
     context.requirements = assembleRequirements([
       {
         label:
           `Cypress original of this spec (${source.replace(/[\r\n]+/g, ' ')}): the failing test was converted from it. ` +
           'A fix must keep checking what it checks: the same pages, actions and assertions',
-        text: original,
+        text: original.trim(),
       },
     ]).text;
   }
@@ -252,6 +256,8 @@ function readOrNull(workDir: string, target: string): string | null {
 function restore(workDir: string, target: string, code: string): void {
   if (readOrNull(workDir, target) === code) return;
   try {
+    // The specs have run by now and could have put a link there.
+    assertNoLinks(workDir, path.resolve(workDir, target));
     fs.writeFileSync(path.resolve(workDir, target), code, 'utf-8');
   } catch (err) {
     core.warning(

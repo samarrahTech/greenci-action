@@ -12,6 +12,7 @@ const mockOctokit = {
       updateComment: jest.fn(),
     },
   },
+  paginate: jest.fn(async (list: jest.Mock, args: unknown) => (await list(args)).data),
 };
 
 (github.getOctokit as jest.Mock).mockReturnValue(mockOctokit);
@@ -400,17 +401,14 @@ describe('postReport', () => {
       expect(sent.body).toContain("cut to fit GitHub's comment size limit");
     });
 
-    it('leaves an earlier comment as it is on request, and posts when there is none', async () => {
-      const { listComments, updateComment, createComment } = mockOctokit.rest.issues;
-      updateComment.mockClear();
-      createComment.mockResolvedValue({ data: { html_url: 'new' } });
-      listComments.mockResolvedValue({
-        data: [{ id: 2, body: '<!-- m --> old', html_url: 'old' }],
-      });
-      expect(await postComment('t', prContext, '<!-- m --> new', '<!-- m -->', true)).toBe('old');
-      expect(updateComment).not.toHaveBeenCalled();
-      listComments.mockResolvedValue({ data: [] });
-      expect(await postComment('t', prContext, '<!-- m --> new', '<!-- m -->', true)).toBe('new');
+    it('looks for its comment on every page, not only the first (GC-373)', async () => {
+      const { listComments, updateComment } = mockOctokit.rest.issues;
+      updateComment.mockResolvedValue({ data: { html_url: 'u' } });
+      await postComment('t', prContext, '<!-- m -->', '<!-- m -->');
+      expect(mockOctokit.paginate).toHaveBeenLastCalledWith(
+        listComments,
+        expect.objectContaining({ issue_number: 42, per_page: 100 })
+      );
     });
   });
 

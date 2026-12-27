@@ -16,30 +16,28 @@ export async function postReport(
 
 /**
  * Post a report comment cut to fit GitHub's limit, or update the one an
- * earlier run posted (found by its marker). With `keepEarlier`, an earlier
- * comment stays as it is. Returns the comment's URL.
+ * earlier run posted (found by its marker). Returns the comment's URL.
  */
 export async function postComment(
   token: string,
   prContext: PRContext,
   report: string,
-  marker: string,
-  keepEarlier = false
+  marker: string
 ): Promise<string> {
   const octokit = github.getOctokit(token);
   const body = fitComment(report);
 
   // Check for existing GreenCI comment to update
-  const { data: comments } = await octokit.rest.issues.listComments({
+  const comments = await octokit.paginate(octokit.rest.issues.listComments, {
     owner: prContext.owner,
     repo: prContext.repo,
     issue_number: prContext.prNumber,
+    per_page: 100,
   });
 
   const existingComment = comments.find((c) => c.body?.includes(marker));
 
   if (existingComment) {
-    if (keepEarlier) return existingComment.html_url;
     const { data } = await octokit.rest.issues.updateComment({
       owner: prContext.owner,
       repo: prContext.repo,
@@ -71,7 +69,7 @@ export function fitComment(body: string): string {
 }
 
 /** One-line code span: markdown, HTML and mentions inside it render as text. */
-function inertText(text: string): string {
+export function inertText(text: string): string {
   const oneLine = text
     .replace(/[\r\n]+/g, ' ')
     .replace(/`/g, "'")

@@ -238,7 +238,9 @@ export interface MigrationResult {
   source: string;
   target: string;
   code: string;
-  /** skipped: a file is already at the target; it was left alone. */
+  /** The Cypress source it was converted from. */
+  original?: string;
+  /** skipped: a file is already at the target. It was not changed; `code` is its content. */
   status: 'converted' | 'needs-review' | 'failed' | 'skipped';
   notes: string[];
   confidence: number;

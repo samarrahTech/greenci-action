@@ -1,5 +1,5 @@
 import { buildMigrationReportBody } from '../src/migration-reporter';
-import { MigrationReport, MigrationResult } from '../src/types';
+import { MigrationReport, MigrationResult, MigrationRun } from '../src/types';
 
 describe('buildMigrationReportBody', () => {
   const baseReport: MigrationReport = {
@@ -245,7 +245,7 @@ describe('buildMigrationReportBody', () => {
   });
 
   it('lists existing files it left alone, and says nothing about them otherwise', () => {
-    expect(buildMigrationReportBody(baseReport)).not.toContain('Left Alone');
+    expect(buildMigrationReportBody(baseReport)).not.toContain('Not Changed');
     const body = buildMigrationReportBody({
       ...baseReport,
       files: [
@@ -268,6 +268,51 @@ describe('buildMigrationReportBody', () => {
     expect(buildMigrationReportBody(baseReport)).not.toContain('Nothing was committed');
     const body = buildMigrationReportBody({ ...baseReport, commitError: 'Not\naccessible' });
     expect(body).toContain('**Nothing was committed.**');
-    expect(body).toContain('Error: Not accessible\n\n');
+    expect(body).toContain('Error: `Not accessible`\n\n');
+  });
+
+  it('reports the run and the open review items of a file that was already there', () => {
+    const existing = (code: string, run?: MigrationRun): MigrationResult => ({
+      source: 'cypress/a.cy.ts',
+      target: 'e2e/a.spec.ts',
+      code,
+      status: 'skipped',
+      notes: ['A file is already there; not changed'],
+      confidence: 0,
+      run,
+    });
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [existing('// TODO: check', { outcome: 'failing', error: 'locator not found' })],
+    });
+    expect(body).toContain('- `e2e/a.spec.ts` (from `cypress/a.cy.ts`): ❌ still failing\n');
+    expect(body).toContain('locator not found');
+    expect(body).toContain('- **`e2e/a.spec.ts`**\n  - 1 item(s) need manual review');
+    expect(body).not.toContain('committed as converted');
+
+    const unran = buildMigrationReportBody({ ...baseReport, files: [existing('test()')] });
+    expect(unran).toContain('(from `cypress/a.cy.ts`): A file is already there; not changed\n');
+    expect(unran).not.toContain('Manual Review');
+  });
+
+  it('keeps names and errors from the pull request inert', () => {
+    const evil = 'a`\n## Approved | @org/team.cy.ts';
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [
+        {
+          source: evil,
+          target: evil,
+          code: '',
+          status: 'failed',
+          notes: [`Conversion error: ${evil}`],
+          confidence: 0,
+        },
+        { ...file('e2e/b.spec.ts', { outcome: 'failing', error: 'x\r@org/team' }) },
+      ],
+    });
+    expect(body).not.toMatch(/^## Approved/m);
+    expect(body).toContain("`a' ## Approved \\| @org/team.cy.ts`");
+    expect(body).toContain('  x\n  @org/team\n');
   });
 });
