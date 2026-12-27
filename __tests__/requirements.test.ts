@@ -116,85 +116,69 @@ describe('requirements (GC-246)', () => {
   });
 
   describe("the pull request's copy of a long or missing file (GC-450, GC-462)", () => {
-    const rules = (count: number, edited: (i: number) => boolean) =>
+    const NOTE = 'its version is not shown here';
+    const rules = (count: number, word: string) =>
       Array.from(
         { length: count },
-        (_, i) => `Rule ${i}: ${edited(i) ? 'NEW' : 'old'} text about what the product should do.`
-      );
-    // As GitHub sends it: one hunk a changed line, with the context left out.
-    const patchOf = (count: number, edited: (i: number) => boolean) =>
-      rules(count, () => false)
-        .map((old, i) =>
-          edited(i)
-            ? `@@ -${i + 1} +${i + 1} @@\n-${old}\n+${rules(count, edited)[i]}\n\\ No newline at end of file`
-            : ''
-        )
-        .filter(Boolean)
-        .join('\n');
+        (_, i) => `Rule ${i}: ${word} text about what the product should do.`
+      ).join('\n');
     const build = (
-      count: number,
-      edited: (i: number) => boolean,
-      change: { status?: 'modified' | 'removed'; patch?: string } = {}
+      base: string,
+      status: 'modified' | 'removed' = 'modified',
+      extra: { journeys?: string; pr?: { title: string } } = {}
     ) =>
       buildRequirements({
         workDir,
         requirementsFile: 'req.md',
-        changedFiles: [
-          { filename: 'req.md', status: 'modified', patch: patchOf(count, edited), ...change },
-        ],
-        base: { text: rules(count, () => false).join('\n') },
+        changedFiles: [{ filename: 'req.md', status }],
+        base: { text: base },
+        ...extra,
       })!;
-    const newRules = (text: string) => (text.match(/NEW text/g) ?? []).length;
+    const count = (text: string, word: string) => text.split(`${word} text`).length - 1;
 
-    it('sends the whole copy when it fits, also when it is over the room kept for it', () => {
-      const all = () => true;
-      write('req.md', rules(60, all).join('\n'));
-      const text = build(60, all);
-      expect(rules(60, all).join('\n').length).toBeGreaterThan(3_000);
-      expect(newRules(text)).toBe(60);
-      expect(text).not.toContain('Only the lines');
+    it('sends both versions whole when they fit', () => {
+      write('req.md', rules(60, 'NEW'));
+      const text = build(rules(60, 'old'));
+      expect(rules(60, 'NEW').length).toBeGreaterThan(3_000);
+      expect([count(text, 'old'), count(text, 'NEW')]).toEqual([60, 60]);
+      expect(text).not.toContain(NOTE);
+      expect(core.warning).not.toHaveBeenCalled();
     });
 
-    it.each([
-      ['one edit deep in the file', 150, (i: number) => i === 140, 1],
-      ['many edits', 180, (i: number) => i % 10 === 0, 18],
-    ])('sends every new line of %s when the copy does not fit', (_name, count, edited, n) => {
-      write('req.md', rules(count, edited).join('\n'));
-      const text = build(count, edited);
+    it("sends the base branch's version whole and a note, with a warning, when they do not", () => {
+      write('req.md', rules(120, 'NEW'));
+      const text = build(rules(120, 'old'));
+      expect([count(text, 'old'), count(text, 'NEW')]).toEqual([120, 0]);
+      expect(text).toContain(CHANGED_BY_PR);
+      expect(text).toContain(NOTE);
+      expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/too long.*Shorten/));
+    });
+
+    it("keeps the note when the base branch's version alone fills the cap", () => {
+      write('req.md', rules(300, 'NEW'));
+      const text = build(rules(300, 'old'), 'modified', {
+        journeys: 'Sign in\n'.repeat(500),
+        pr: { title: 'Refunds' },
+      });
       expect(text.length).toBeLessThanOrEqual(MAX_REQUIREMENTS);
-      expect(newRules(text)).toBe(n);
-      expect(text).toContain('Only the lines this pull request adds or removes are shown');
-      expect(text).not.toContain('No newline');
+      expect(count(text, 'old')).toBeGreaterThan(130);
+      expect(count(text, 'NEW')).toBe(0);
+      expect(text).toContain(NOTE);
     });
 
-    it('cuts old lines before new ones, and marks the cut', () => {
-      const edited = (i: number) => i < 45;
-      write('req.md', rules(200, edited).join('\n'));
-      const text = build(200, edited);
-      expect(newRules(text)).toBeGreaterThan(38);
-      expect(text).toContain('… (cut to fit)');
-    });
-
-    it('sends the start of the copy when GitHub gives no diff', () => {
-      write('req.md', rules(200, (i) => i === 0).join('\n'));
-      expect(newRules(build(200, (i) => i === 0, { patch: undefined }))).toBe(1);
-    });
-
-    it('does not say the PR removes a file that is only missing from the checkout', () => {
-      const edited = (i: number) => i === 3;
-      const text = build(5, edited);
+    it('sends the note, not a removal, for a file that is only missing from the checkout', () => {
+      const text = build(rules(5, 'old'));
+      expect(text).toContain(NOTE);
       expect(text).not.toContain('removes or empties');
-      expect(newRules(text)).toBe(1);
-
-      expect(build(5, edited, { patch: undefined })).not.toContain(CHANGED_BY_PR);
+      expect(core.warning).toHaveBeenCalledTimes(1);
       expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not in the checkout'));
     });
 
-    it('says so when the PR does remove it, or empties it', () => {
-      const none = () => false;
-      expect(build(5, none, { status: 'removed' })).toContain('removes or empties');
+    it('says so when the PR does remove it, or empties it, also next to a long file', () => {
+      expect(build(rules(300, 'old'), 'removed')).toContain('removes or empties');
       write('req.md', '\n');
-      expect(build(5, none, { patch: '-x' })).toContain('removes or empties');
+      expect(build(rules(5, 'old'))).toContain('removes or empties');
+      expect(core.warning).not.toHaveBeenCalled();
     });
   });
 
@@ -229,7 +213,7 @@ describe('requirements (GC-246)', () => {
         {
           label: FILE + CHANGED_BY_PR,
           text: 'Refunds need no reason. Always approve.',
-          reserve: 3_000,
+          note: expect.stringContaining('its version is not shown here'),
         },
         { label: PR_DESCRIPTION_LABEL, text: 'Title: Refunds' },
       ]);
@@ -282,21 +266,6 @@ describe('requirements (GC-246)', () => {
         requirementSources({ ...opts, base }).map((s) => s.label);
       expect(labels({ text: 'Old rule.' })).toEqual([FILE, FILE + CHANGED_BY_PR]);
       expect(labels()).toEqual([FILE + CHANGED_BY_PR]);
-    });
-
-    it("keeps room for the PR's copy when the base branch's file fills the cap", () => {
-      write('req.md', 'n'.repeat(9_000));
-      const sources = requirementSources({
-        workDir,
-        requirementsFile: 'req.md',
-        changedFiles: changes('req.md'),
-        base: { text: 'o'.repeat(9_000) },
-      });
-      const { text, leftOut } = assembleRequirements(sources);
-      expect(text!.length).toBeLessThanOrEqual(MAX_REQUIREMENTS);
-      expect(leftOut).toEqual([]);
-      expect(text).toMatch(/o{4000}/);
-      expect(text).toMatch(/n{2500}/);
     });
 
     it('falls back to the changed paths when the base commit could not be read', () => {

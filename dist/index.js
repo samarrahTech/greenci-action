@@ -38237,12 +38237,16 @@ const bootstrap_context_1 = __nccwpck_require__(4383);
  * rules its own tests are checked against. So the requirements file is read
  * as the base branch has it (GitHub's contents API), and the PR's copy, when
  * the PR changes the file, is sent as a separate block labelled unreviewed,
- * like the PR description. When the whole copy does not fit, the lines the PR
- * changes are sent instead, so that an edit far down the file is not cut off. A copy that differs though the PR does not list the
+ * like the PR description. A copy that differs though the PR does not list the
  * file (the checkout is on an older base commit) is not sent: the base
  * branch's text stands.
  *
  * Accepted limits:
+ * - The PR's copy is sent whole or not at all. When it does not fit next to
+ *   the base branch's file (each over about 3,800 characters), a note says
+ *   that the PR changes the file, so a run can still test a rule the PR
+ *   changes by its old text. Parts of the copy (its start, the diff, the
+ *   changed lines) each lost rules or their context (GC-450, GC-462).
  * - When the base version cannot be fetched (API error, a file over 1 MB),
  *   the checkout's copy is labelled by the PR's changed paths, as before.
  * - `journeys` and `requirements-file` are workflow inputs. A PR that edits
@@ -38265,10 +38269,9 @@ exports.CHANGED_BY_PR = ' (changed by this pull request; unreviewed)';
 /** Contains CHANGED_BY_PR's words: the prompts treat both the same. */
 exports.NOT_IN_BASE = ' (not in the base branch, so added or changed by this pull request; unreviewed)';
 const REMOVED_BY_PR = 'This pull request removes or empties this file.';
-const CHANGES_NOTE = 'Only the lines this pull request adds or removes are shown, not the whole file. ' +
-    'If this ends with "cut to fit", there are more changes than shown.';
-/** Room kept for the PR's copy, which would otherwise be the first thing cut. */
-const PR_COPY_ROOM = 3000;
+/** Stands in for the PR's copy when that is too long or not in the checkout. */
+const CHANGED_NOTE = "This pull request changes this file, but its version is not shown here. The base branch's version above can " +
+    'be out of date for what this pull request changes: a difference between it and the app is not proof of an app bug.';
 /** A file kept in Git LFS comes back from the API as this pointer, not its text. */
 const LFS_POINTER = 'version https://git-lfs.github.com/spec/';
 /** The requirements file's text, or undefined (with a warning) when it cannot be used. */
@@ -38394,10 +38397,15 @@ function requirementSources(opts) {
                     core.info(`requirements-file ${relative} differs from the base branch, but this pull request does not change it; using the base branch's version.`);
                 }
                 else if (baseText && change) {
-                    prCopy = prCopySource(label + exports.CHANGED_BY_PR, text, change);
-                    if (!prCopy) {
+                    const gone = change.status === 'removed' || text === '';
+                    if (!gone && !text) {
                         core.warning(`This pull request changes requirements-file ${relative}, but its copy is not in the checkout, so only the base branch's version is sent.`);
                     }
+                    prCopy = {
+                        label: label + exports.CHANGED_BY_PR,
+                        text: gone ? REMOVED_BY_PR : text || CHANGED_NOTE,
+                        note: CHANGED_NOTE,
+                    };
                 }
                 else if (text) {
                     if (!change) {
@@ -38434,42 +38442,12 @@ function requirementSources(opts) {
     }
     return sources;
 }
-/**
- * The PR's copy, or undefined when it is in neither the checkout (a sparse
- * one, say) nor GitHub's answer.
- */
-function prCopySource(label, text, change) {
-    const source = { label, reserve: PR_COPY_ROOM };
-    if (change.status === 'removed' || text === '')
-        return { ...source, text: REMOVED_BY_PR };
-    const changes = change.patch ? changedLines(change.patch) : undefined;
-    if (!text)
-        return changes ? { ...source, text: changes } : undefined;
-    return { ...source, text, changes };
-}
-/** A diff's added lines, then its removed ones: a cut takes the old rules first. */
-function changedLines(patch) {
-    const lines = patch.split(/\r?\n/);
-    const starting = (sign) => lines
-        .filter((l) => l.startsWith(sign) && l.slice(1).trim())
-        .map((l) => l.slice(1))
-        .join('\n');
-    const added = starting('+');
-    const removed = starting('-');
-    return [
-        CHANGES_NOTE,
-        added && `New lines, or lines with new text:\n${added}`,
-        removed && `Removed lines, or the old text of changed ones:\n${removed}`,
-    ]
-        .filter(Boolean)
-        .join('\n\n');
-}
 function block(label, text) {
     return `### ${label}\n` + (0, prompts_1.fenced)(text);
 }
 /**
  * The labelled blocks, joined, within MAX_REQUIREMENTS. Earlier sources get
- * the room first, less what a later source reserves, so the requirements file
+ * the room first, less what a later source's note needs, so the requirements file
  * is the last thing cut; a source that would get fewer than MIN_USEFUL characters is left out.
  */
 function assembleRequirements(sources) {
@@ -38477,17 +38455,16 @@ function assembleRequirements(sources) {
     const shortened = [];
     const leftOut = [];
     let used = 0;
-    // A source shorter than its reserve needs only its own length.
-    const reserved = (s) => Math.min(s.reserve ?? 0, block(s.label, s.text).length + 1);
+    const reserved = ({ label, text, note }) => note ? Math.min(block(label, note).length, block(label, text).length) + 1 : 0;
     for (const [i, source] of sources.entries()) {
         const { label } = source;
         const sep = blocks.length > 0 ? 1 : 0;
         const later = sources.slice(i + 1).reduce((sum, s) => sum + reserved(s), 0);
         const room = exports.MAX_REQUIREMENTS - used - sep - later;
         let text = source.text;
-        if (source.changes && source.changes.length < text.length && block(label, text).length > room) {
-            text = source.changes;
-            shortened.push(`${label}: only the changed lines are sent`);
+        if (source.note && block(label, text).length > room) {
+            text = source.note;
+            leftOut.push(`${label}: too long to send whole, so only a note says that it changed`);
         }
         const full = block(label, text);
         if (full.length <= room) {
