@@ -6,6 +6,7 @@ import { ActionConfig, GeneratedTest, TestResult } from './types';
 import { resolveTestPath, assertSafeToWrite, isInsideRoot, ALLOWED_SUFFIX } from './safe-paths';
 import type { RenamedTest } from './existing-tests';
 import { buildTestEnv } from './test-env';
+import { cut } from './text';
 import {
   AUTH_SETUP_FILENAME,
   STORAGE_STATE_PATH,
@@ -749,13 +750,6 @@ function sameSpec(workDir: string, location: string, specFile: string): boolean 
   return (
     path.resolve(workDir, location) === spec || spec.endsWith(path.sep + path.normalize(location))
   );
-}
-
-/** Cut to at most max UTF-16 units without leaving half a surrogate pair, which JSON sends as a lone \\ud83d. */
-export function cut(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const end = /[\uD800-\uDBFF]/.test(text[max - 1]) ? max - 1 : max;
-  return text.slice(0, end);
 }
 
 /** "# heading" sections of error-context.md, ignoring headings inside code fences (quoted page text). */

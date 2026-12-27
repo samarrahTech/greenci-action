@@ -83,7 +83,7 @@ describe('runConvertedSpecs', () => {
     (writeTests as jest.Mock).mockImplementation(
       async (tests: GeneratedTest[], dir: string, testDir: string) => {
         for (const t of tests) fs.writeFileSync(path.join(dir, testDir, t.filename), t.code);
-        return [];
+        return tests.map((t) => path.join(dir, testDir, t.filename));
       }
     );
   });
@@ -214,18 +214,18 @@ describe('runConvertedSpecs', () => {
     expect(onDisk('e2e/cart.spec.ts')).toBe('converted code');
   });
 
-  it('does not count a heal whose write was refused, even if the rerun passed', async () => {
+  it('does not count a heal whose write was refused', async () => {
     const report = reportOf([file('e2e/login.spec.ts', 'converted', 'converted code')]);
     (writeTests as jest.Mock).mockResolvedValue([]); // refused: nothing written
-    (runTests as jest.Mock)
-      .mockResolvedValueOnce([
-        { filename: 'login.spec.ts', passed: false, duration: 1, error: 'e' },
-      ])
-      .mockResolvedValueOnce([{ filename: 'login.spec.ts', passed: true, duration: 1 }]);
+    (runTests as jest.Mock).mockResolvedValueOnce([
+      { filename: 'login.spec.ts', passed: false, duration: 1, error: 'e' },
+    ]);
     (llm.healTest as jest.Mock).mockResolvedValueOnce(heal('healed code'));
 
     await runConvertedSpecs(report, config, workDir, llm);
 
+    // The healer stops instead of rerunning the old file.
+    expect(runTests).toHaveBeenCalledTimes(1);
     expect(report.files[0].run?.outcome).toBe('failing');
     expect(report.files[0].code).toBe('converted code');
     expect(onDisk('e2e/login.spec.ts')).toBe('converted code');

@@ -278,7 +278,7 @@ function buildChangeContext(files: ChangedFile[]): ChangeContext {
     for (const pattern of routePatterns) {
       const match = file.filename.match(pattern);
       if (match) {
-        let routePath =
+        const routePath =
           '/' +
           (match[1] || '')
             .replace(/\/page$/, '')
