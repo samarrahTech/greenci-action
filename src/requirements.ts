@@ -182,8 +182,9 @@ export async function readBaseRequirementsFile(
 }
 
 /**
- * The sources, in priority order: the file, the journeys, the PR's copy of
- * the file when it differs from the base commit's, then the PR description.
+ * The sources, in priority order: the file, the PR's copy of it when that
+ * differs from the base branch's, the journeys, a file the base branch does
+ * not have, then the PR description.
  */
 export function requirementSources(opts: {
   workDir: string;
@@ -200,7 +201,7 @@ export function requirementSources(opts: {
     (opts.changedFiles ?? []).map((f) => [path.posix.normalize(f.filename), f] as const)
   );
   const file = opts.requirementsFile?.trim();
-  let prCopy: RequirementsSource | undefined;
+  let unreviewed: RequirementsSource | undefined;
   if (file) {
     const relative = repoPath(opts.workDir, file);
     // The label is the workflow author's path; keep it on one line.
@@ -224,11 +225,12 @@ export function requirementSources(opts: {
               `This pull request changes requirements-file ${relative}, but its copy is not in the checkout, so only the base branch's version is sent.`
             );
           }
-          prCopy = {
+          // Next to the base's text, before the journeys: nothing else decides whether it fits.
+          sources.push({
             label: label + CHANGED_BY_PR,
             text: gone ? REMOVED_BY_PR : text || CHANGED_NOTE,
             note: CHANGED_NOTE,
-          };
+          });
         } else if (text) {
           if (!change) {
             core.warning(
@@ -236,7 +238,7 @@ export function requirementSources(opts: {
                 'Set the path as it is in the repository, not a path another step created.'
             );
           }
-          prCopy = { label: label + NOT_IN_BASE, text };
+          unreviewed = { label: label + NOT_IN_BASE, text };
         }
       }
     } else {
@@ -253,7 +255,7 @@ export function requirementSources(opts: {
       text: journeys,
     });
   }
-  if (prCopy) sources.push(prCopy);
+  if (unreviewed) sources.push(unreviewed);
   if (opts.pr) {
     const title = opts.pr.title?.trim() ?? '';
     const body = opts.pr.body?.trim() ?? '';

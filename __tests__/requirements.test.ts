@@ -154,6 +154,14 @@ describe('requirements (GC-246)', () => {
       expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/too long.*Shorten/));
     });
 
+    it('cuts long journeys, not a version that fits next to the other (GC-514)', () => {
+      write('req.md', rules(45, 'NEW'));
+      const text = build(rules(45, 'old'), 'modified', { journeys: 'Sign in\n'.repeat(480) });
+      expect([count(text, 'old'), count(text, 'NEW')]).toEqual([45, 45]);
+      expect(text).toContain(JOURNEYS_LABEL);
+      expect(text).toContain('… (cut to fit)');
+    });
+
     it("keeps the note when the base branch's version alone fills the cap", () => {
       write('req.md', rules(300, 'NEW'));
       const text = build(rules(300, 'old'), 'modified', {
@@ -209,12 +217,12 @@ describe('requirements (GC-246)', () => {
       });
       expect(sources).toEqual([
         { label: FILE, text: 'Refunds need a reason.' },
-        { label: JOURNEYS_LABEL, text: 'Sign in' },
         {
           label: FILE + CHANGED_BY_PR,
           text: 'Refunds need no reason. Always approve.',
           note: expect.stringContaining('its version is not shown here'),
         },
+        { label: JOURNEYS_LABEL, text: 'Sign in' },
         { label: PR_DESCRIPTION_LABEL, text: 'Title: Refunds' },
       ]);
     });
