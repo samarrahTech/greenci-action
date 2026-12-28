@@ -18,14 +18,15 @@ const REFINEMENT_TODO =
  * somebody edited since (an amended commit keeps GreenCI's message). So a
  * Cypress test that changes after its conversion is not converted again.
  *
- * `readFromBranch` gives a target's content on the pull request's branch, or
- * null. It is asked about each target that the checkout does not have.
+ * `isOnBranch` is asked about each target that the checkout does not have. One
+ * that is only on the pull request's branch is not run: the run was started, or
+ * approved, for the commit in the checkout.
  */
 export async function runMigration(
   config: ActionConfig,
   llmClient: ILLMClient,
   workDir: string,
-  readFromBranch: (target: string) => Promise<string | null> = async () => null
+  isOnBranch: (target: string) => Promise<boolean> = async () => false
 ): Promise<MigrationReport> {
   const startTime = Date.now();
   const cypressDir = path.resolve(workDir, config.cypressDir);
@@ -65,7 +66,7 @@ export async function runMigration(
           notes: ['Not converted: another Cypress test has the same target. Rename one of the two'],
           confidence: 0,
         }
-      : await convertFile(source, target, config, llmClient, workDir, readFromBranch);
+      : await convertFile(source, target, config, llmClient, workDir, isOnBranch);
     results.push(result);
 
     const icon =
@@ -140,7 +141,7 @@ async function convertFile(
   config: ActionConfig,
   llmClient: ILLMClient,
   workDir: string,
-  readFromBranch: (target: string) => Promise<string | null>
+  isOnBranch: (target: string) => Promise<boolean>
 ): Promise<MigrationResult> {
   const filePath = path.resolve(workDir, source);
   const targetPath = path.resolve(workDir, target);
@@ -151,17 +152,18 @@ async function convertFile(
     assertNoLinks(workDir, filePath);
     assertNoLinks(workDir, targetPath);
 
-    if (!fs.existsSync(targetPath)) {
-      const onBranch = await readFromBranch(target);
-      if (onBranch !== null) writeNew(workDir, targetPath, onBranch);
-    }
-    if (fs.existsSync(targetPath)) {
+    const inCheckout = fs.existsSync(targetPath);
+    if (inCheckout || (await isOnBranch(target))) {
       return {
         source,
         target,
-        code: fs.readFileSync(targetPath, 'utf-8'),
+        code: inCheckout ? fs.readFileSync(targetPath, 'utf-8') : '',
         status: 'skipped',
-        notes: ['A file is already there; not changed'],
+        notes: [
+          inCheckout
+            ? 'A file is already there; not changed'
+            : "On the branch, but not in this run's checkout; not changed, not run",
+        ],
         confidence: 0,
       };
     }

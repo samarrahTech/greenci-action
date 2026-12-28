@@ -215,6 +215,14 @@ describe('runMigration', () => {
       expect(report.files[1].code).toBe('');
     });
 
+    it('lists a target that is only on the branch, and puts nothing on disk to run', async () => {
+      const report = await runMigration(mockConfig, mockLLMClient, work, async () => true);
+      expect(report.files[0]).toMatchObject({ status: 'skipped', code: '' });
+      expect(report.files[0].notes[0]).toContain('not run');
+      expect(mockLLMClient.migrateTest).not.toHaveBeenCalled();
+      expect(real.existsSync(path.join(work, 'e2e/login.spec.ts'))).toBe(false);
+    });
+
     it('converts nothing when it cannot tell whether the branch has the file', async () => {
       const report = await runMigration(mockConfig, mockLLMClient, work, async () => {
         throw new Error('Server Error');

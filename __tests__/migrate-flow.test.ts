@@ -128,6 +128,7 @@ describe('migrate, from push to push', () => {
       prNumber: 1,
       headSha: 'old-head',
       branch: 'feature',
+      headRepo: 'o/r',
     });
     // The refinement keeps the text, so a source that says PASS gives a spec that passes.
     (createLLMClient as jest.Mock).mockReturnValue({
@@ -191,7 +192,7 @@ describe('migrate, from push to push', () => {
     expect(comments[0].body).toContain('Added to the branch while this run was going');
   });
 
-  it('gives the same result when the job is run again on the old commit', async () => {
+  it('lists and does not run what is only on the branch when the job is run again', async () => {
     branch.set('cypress/e2e/bad.cy.ts', "cy.contains('x')");
     branch.set('cypress/e2e/good.cy.ts', "cy.contains('PASS')");
     const old = new Map(branch);
@@ -199,12 +200,25 @@ describe('migrate, from push to push', () => {
     const after = new Map(branch);
 
     expect(await push('cypress/e2e', old)).toMatchObject({
-      'tests-passed': '1',
-      'tests-failed': '1',
+      'tests-passed': '0',
+      'tests-failed': '0',
     });
     expect(branch).toEqual(after);
-    expect(healTest).not.toHaveBeenCalled();
-    expect(comments[0].body).toContain('(from `cypress/e2e/bad.cy.ts`): ❌ still failing');
+    expect(runTests).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(workDir, 'e2e'))).toBe(false);
+    expect(comments[0].body).toContain('(from `cypress/e2e/bad.cy.ts`): On the branch, but not in');
+  });
+
+  it('changes nothing on the branch of the same name for a fork, and says so', async () => {
+    branch.set('cypress/e2e/a.cy.ts', "cy.contains('PASS')");
+    const before = new Map(branch);
+    (getPRContext as jest.Mock).mockReturnValue({
+      ...getPRContext(),
+      headRepo: 'someone/r',
+    });
+    expect(await push()).toMatchObject({ 'tests-passed': '1', 'tests-failed': '0' });
+    expect(branch).toEqual(before);
+    expect(comments[0].body).toContain('this pull request comes from a fork');
   });
 
   it('commits a heal that passes', async () => {

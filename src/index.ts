@@ -5,7 +5,7 @@ import { getPRContext, getChangedFiles, filterTestableFiles } from './diff-parse
 import { buildChangeContext } from './context-builder';
 import { createLLMClient } from './llm-client';
 import { generateAndRunTests, runExistingSuite, type RunState } from './test-generator';
-import { commitNewFiles, commitTests, readFromBranch } from './git-ops';
+import { commitNewFiles, commitTests, forkCommitSkip, isOnBranch } from './git-ops';
 import { postComment, postReport } from './pr-reporter';
 import { runMigration, buildMigrationReportBody, countByStatus } from './migrator';
 import { MIGRATION_COMMENT_MARKER, hasConvertedSpec } from './migration-reporter';
@@ -34,6 +34,13 @@ async function run(): Promise<void> {
       const llmClient = createLLMClient(config);
       const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
       const github = await import('@actions/github');
+      if (github.context.payload.pull_request) {
+        const skip = forkCommitSkip(getPRContext());
+        if (skip) {
+          core.warning(skip);
+          config.autoCommit = false;
+        }
+      }
       const outcome = await runBootstrap(config, llmClient, workDir, token, github.context.repo);
 
       core.setOutput('tests-generated', String(outcome.testsGenerated));
@@ -67,7 +74,7 @@ async function run(): Promise<void> {
       }
 
       const report = await runMigration(config, llmClient, workDir, async (target) =>
-        token && prContext ? readFromBranch(token, prContext, target) : null
+        token && prContext ? isOnBranch(token, prContext, target) : false
       );
       // Runs each converted spec and heals the failing ones; a heal that
       // passes replaces the file. The commit below still takes every converted file.
@@ -98,6 +105,7 @@ async function run(): Promise<void> {
           core.warning(`Could not commit the converted tests: ${report.commitError}`);
         }
       }
+      if (prContext) report.commitSkipped = forkCommitSkip(prContext);
 
       // Passed: specs that passed their run, first time or once healed, and
       // files already at a target that passed. Failed: the same that did not
@@ -217,6 +225,7 @@ async function run(): Promise<void> {
       const committed = await commitTests(token, prContext, passingFiles, workDir);
       report.committedFiles = committed;
     }
+    if (report.testsPassed > 0) report.commitSkipped = forkCommitSkip(prContext);
 
     // 6. Post PR comment
     if (token) {

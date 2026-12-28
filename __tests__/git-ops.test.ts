@@ -1,5 +1,6 @@
+import * as core from '@actions/core';
 import * as github from '@actions/github';
-import { commitNewFiles, commitTests, readFromBranch } from '../src/git-ops';
+import { commitNewFiles, commitTests, forkCommitSkip, isOnBranch } from '../src/git-ops';
 import { PRContext } from '../src/types';
 
 jest.mock('@actions/core');
@@ -39,6 +40,7 @@ const prContext: PRContext = {
   baseRef: 'main',
   headSha: 'head-sha',
   branch: 'feature-branch',
+  headRepo: 'test-owner/test-repo',
 };
 
 describe('commitTests', () => {
@@ -73,6 +75,23 @@ describe('commitTests', () => {
     );
   });
 
+  it.each([
+    ['a fork', 'someone/test-repo'],
+    ['a fork of the same owner', 'test-owner/other'],
+    ['a fork that was deleted', ''],
+  ])('commits nothing for a pull request from %s', async (_name, headRepo) => {
+    const fork = { ...prContext, branch: 'main', headRepo };
+    const result = await commitTests('mock-token', fork, ['/work/e2e/test.spec.ts'], '/work');
+    expect(result).toEqual([]);
+    expect(github.getOctokit).not.toHaveBeenCalled();
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('comes from a fork'));
+  });
+
+  it('knows its own repository in another letter case', () => {
+    expect(forkCommitSkip({ ...prContext, headRepo: 'Test-Owner/Test-Repo' })).toBeUndefined();
+    expect(forkCommitSkip({ ...prContext, owner: 'Test-Owner' })).toBeUndefined();
+  });
+
   it('should skip files that do not exist', async () => {
     mockExistsSync.mockReturnValue(false);
     const result = await commitTests('mock-token', prContext, ['/work/missing.ts'], '/work');
@@ -90,31 +109,31 @@ describe('commitTests', () => {
     expect(mockOctokit.rest.git.createBlob).toHaveBeenCalledTimes(2);
   });
 
-  describe('readFromBranch', () => {
+  describe('isOnBranch', () => {
     const { getContent } = mockOctokit.rest.repos;
-    const read = () => readFromBranch('mock-token', prContext, 'e2e/a.spec.ts');
-
-    it('gives the content on the branch, or null when it has no such file', async () => {
-      const content = Buffer.from('é').toString('base64');
-      getContent.mockResolvedValue({ data: { type: 'file', encoding: 'base64', content } });
-      expect(await read()).toBe('é');
-      expect(getContent).toHaveBeenCalledWith(expect.objectContaining({ ref: 'feature-branch' }));
-      getContent.mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
-      expect(await read()).toBeNull();
-    });
+    const ask = (context = prContext) => isOnBranch('mock-token', context, 'e2e/a.spec.ts');
 
     it.each([
+      ['a file', { type: 'file' }],
       ['a folder', []],
       ['a link', { type: 'symlink', target: 'x' }],
-      ['a file over 1 MB', { type: 'file', encoding: 'none', content: '' }],
-    ])('throws for %s, so nothing is written there', async (_name, data) => {
+    ])('is true for %s on the branch', async (_name, data) => {
       getContent.mockResolvedValue({ data });
-      await expect(read()).rejects.toThrow('not a file that GreenCI can read');
+      expect(await ask()).toBe(true);
+      expect(getContent).toHaveBeenCalledWith(expect.objectContaining({ ref: 'feature-branch' }));
     });
 
-    it('throws when the API cannot say', async () => {
+    it('is false when the branch has nothing there, and throws when the API cannot say', async () => {
+      getContent.mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
+      expect(await ask()).toBe(false);
       getContent.mockRejectedValue(Object.assign(new Error('Server Error'), { status: 500 }));
-      await expect(read()).rejects.toThrow('Server Error');
+      await expect(ask()).rejects.toThrow('Server Error');
+    });
+
+    it('does not ask about the branch of the same name for a fork', async () => {
+      getContent.mockReset().mockResolvedValue({ data: { type: 'file' } });
+      expect(await ask({ ...prContext, headRepo: 'someone/fork' })).toBe(false);
+      expect(getContent).not.toHaveBeenCalled();
     });
   });
 
@@ -141,6 +160,17 @@ describe('commitTests', () => {
       );
       const { tree } = mockOctokit.rest.git.createTree.mock.calls[0][0];
       expect(tree.map((t: { path: string }) => t.path)).toEqual(['e2e/b.spec.ts']);
+    });
+
+    it('writes nothing for a pull request from a fork', async () => {
+      getContent.mockRejectedValue(missing());
+      const fork = { ...prContext, headRepo: 'someone/fork' };
+      expect(await commitNewFiles('mock-token', fork, files)).toEqual({
+        committed: [],
+        existing: [],
+      });
+      expect(mockOctokit.rest.git.createBlob).not.toHaveBeenCalled();
+      expect(mockOctokit.rest.git.updateRef).not.toHaveBeenCalled();
     });
 
     it('commits the given content and never reads the disk', async () => {

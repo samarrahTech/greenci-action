@@ -47,6 +47,8 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   if (report.commitError !== undefined) {
     body += `> ⚠️ **Nothing was committed.** The converted files are not on this branch, also where a section below says they are. Give the workflow \`contents: write\` permission if it does not have it, and run it again. Error: ${inertText(report.commitError)}\n\n`;
   }
+  if (report.commitSkipped) body += `⚠️ ${report.commitSkipped}\n\n`;
+  const fate = report.commitSkipped ? 'They were not committed' : 'They are committed as converted';
 
   // File details
   if (report.files.length > 0) {
@@ -74,7 +76,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   const healed = withOutcome('healed');
   if (healed.length > 0) {
     body += `### 🔧 Converted Specs GreenCI Healed\n\n`;
-    body += `These failed their first run and the self-healer fixed them. The committed file is the healed version; review it against the Cypress original:\n\n`;
+    body += `These failed their first run and the self-healer fixed them. ${report.commitSkipped ? 'The healed versions were not committed' : 'The committed file is the healed version; review it against the Cypress original'}:\n\n`;
     for (const file of healed) {
       const flagged =
         file.status !== 'needs-review'
@@ -90,7 +92,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   const bugs = withOutcome('app-bug');
   if (bugs.length > 0) {
     body += `### 🚨 Possible App Bugs\n\n`;
-    body += `These fail in a way the self-healer judged a likely bug in the app, not in the test, so it did not change them. They are committed as converted:\n\n`;
+    body += `These fail in a way the self-healer judged a likely bug in the app, not in the test, so it did not change them. ${fate}:\n\n`;
     for (const file of bugs) {
       body += `- ${codeSpan(file.target)}\n`;
       if (file.run?.reasoning) body += detailsBlock('Why', file.run.reasoning);
@@ -102,7 +104,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   const failing = withOutcome('failing');
   if (failing.length > 0) {
     body += `### ❌ Converted Specs That Still Fail\n\n`;
-    body += `These failed when run and were not healed. They are committed as converted; fix them before relying on them:\n\n`;
+    body += `These failed when run and were not healed. ${fate}; fix them before relying on them:\n\n`;
     for (const file of failing) {
       const tried = file.run?.attempts ? ` (${attemptsText(file.run)})` : '';
       body += `- ${codeSpan(file.target)}${tried}\n`;
@@ -114,7 +116,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   const notRun = withOutcome('not-run');
   if (notRun.length > 0) {
     body += `### ⏸️ Converted Specs Not Run\n\n`;
-    body += `Nothing answered at the app, so these were not checked or healed. They are committed as converted:\n\n`;
+    body += `Nothing answered at the app, so these were not checked or healed. ${fate}:\n\n`;
     for (const file of notRun) {
       body += `- ${codeSpan(file.target)}\n`;
       if (file.run?.error) body += detailsBlock('Error', file.run.error);
@@ -140,7 +142,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
 
   if (skipped.length > 0) {
     body += `### ⏭️ Existing Files, Not Changed\n\n`;
-    body += `A file was already at each of these paths: one you wrote, or one an earlier run converted. GreenCI ran it and did not change it, also when its Cypress test has changed since. To convert a test again, delete its Playwright file and run the migration again:\n\n`;
+    body += `A file was already at each of these paths: one you wrote, or one an earlier run converted. GreenCI did not change it, also when its Cypress test has changed since, and ran it if this run's checkout has it. To convert a test again, delete its Playwright file and run the migration again:\n\n`;
     for (const file of skipped) {
       const result = file.run ? runLabel(file.run) : file.notes[0];
       body += `- ${codeSpan(file.target)} (from ${codeSpan(file.source)}): ${result}\n`;

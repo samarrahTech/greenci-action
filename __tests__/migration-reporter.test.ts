@@ -41,6 +41,23 @@ describe('buildMigrationReportBody', () => {
     expect(body).toContain('<!-- greenci-migration-report -->');
   });
 
+  it.each(['healed', 'app-bug', 'failing', 'not-run'] as const)(
+    'does not claim a commit that was skipped (%s)',
+    (outcome) => {
+      const files = [{ ...baseReport.files[0], run: { outcome, attempts: 1 } }];
+      expect(buildMigrationReportBody({ ...baseReport, files })).toMatch(
+        /committed as|committed file/
+      );
+      const body = buildMigrationReportBody({
+        ...baseReport,
+        files,
+        commitSkipped: 'The tests were not committed: fork.',
+      });
+      expect(body).toContain('⚠️ The tests were not committed: fork.');
+      expect(body).not.toMatch(/committed as|committed file/);
+    }
+  );
+
   it('should show success emoji when no failures', () => {
     const body = buildMigrationReportBody(baseReport);
     expect(body).toContain('## ✅');

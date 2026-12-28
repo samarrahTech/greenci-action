@@ -13,6 +13,17 @@ export interface FileToCommit {
 
 type Octokit = ReturnType<typeof github.getOctokit>;
 
+/**
+ * Set when the pull request's branch is in another repository. The API calls
+ * below name the base repository, so they would move the branch of the same
+ * name there instead, which can be its `main`.
+ */
+export function forkCommitSkip(prContext: PRContext): string | undefined {
+  const base = `${prContext.owner}/${prContext.repo}`;
+  if (prContext.headRepo.toLowerCase() === base.toLowerCase()) return undefined;
+  return 'The tests were not committed: this pull request comes from a fork, and GreenCI commits only to branches of this repository.';
+}
+
 /** Commits the files, as they are on disk, on top of the pull request's branch. */
 export async function commitTests(
   token: string,
@@ -22,6 +33,12 @@ export async function commitTests(
 ): Promise<string[]> {
   if (testFiles.length === 0) {
     core.info('No test files to commit');
+    return [];
+  }
+
+  const skip = forkCommitSkip(prContext);
+  if (skip) {
+    core.warning(skip);
     return [];
   }
 
@@ -54,6 +71,12 @@ export async function commitNewFiles(
   prContext: PRContext,
   files: FileToCommit[]
 ): Promise<{ committed: string[]; existing: string[] }> {
+  const skip = forkCommitSkip(prContext);
+  if (skip) {
+    core.warning(skip);
+    return { committed: [], existing: [] };
+  }
+
   const octokit = github.getOctokit(token);
   const head = await branchHead(octokit, prContext);
   const fresh: FileToCommit[] = [];
@@ -125,22 +148,18 @@ async function commitOnto(
 }
 
 /**
- * The file as the pull request's branch has it now, or null when it has none.
- * The checkout can be older: "Re-run jobs" checks out the commit of the first run.
+ * Whether the pull request's branch has something at the path now. The checkout
+ * can be older: "Re-run jobs" checks out the commit of the first run.
  */
-export async function readFromBranch(
+export async function isOnBranch(
   token: string,
   prContext: PRContext,
   relativePath: string
-): Promise<string | null> {
+): Promise<boolean> {
+  // The branch is in the fork, and nothing is committed there.
+  if (forkCommitSkip(prContext)) return false;
   const octokit = github.getOctokit(token);
-  const entry = await entryAt(octokit, prContext, relativePath, prContext.branch);
-  if (entry === null) return null;
-  // A folder, a link, or a file over 1 MB, which comes without its content.
-  if (Array.isArray(entry) || entry.type !== 'file' || entry.encoding !== 'base64') {
-    throw new Error(`${relativePath} on the branch is not a file that GreenCI can read`);
-  }
-  return Buffer.from(entry.content, 'base64').toString('utf-8');
+  return (await entryAt(octokit, prContext, relativePath, prContext.branch)) !== null;
 }
 
 /** Null when the ref has nothing there. Throws when the API cannot say: callers write on null. */

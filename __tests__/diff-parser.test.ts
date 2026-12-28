@@ -1,5 +1,27 @@
-import { filterTestableFiles, parseFileDiff } from '../src/diff-parser';
+import * as github from '@actions/github';
+import { filterTestableFiles, getPRContext, parseFileDiff } from '../src/diff-parser';
 import { ChangedFile } from '../src/types';
+
+jest.mock('@actions/github', () => ({
+  context: { payload: {}, repo: { owner: 'base', repo: 'app' } },
+}));
+
+describe('getPRContext', () => {
+  const pullRequest = (repo: { full_name: string } | null) => ({
+    number: 1,
+    base: { sha: 'b', ref: 'main' },
+    head: { sha: 'h', ref: 'main', repo },
+  });
+
+  it.each([
+    ['the base repository', { full_name: 'base/app' }, 'base/app'],
+    ['a fork', { full_name: 'someone/app' }, 'someone/app'],
+    ['a deleted fork', null, ''],
+  ])('names the repository of the branch: %s', (_name, repo, expected) => {
+    (github.context.payload as Record<string, unknown>).pull_request = pullRequest(repo);
+    expect(getPRContext()).toMatchObject({ owner: 'base', repo: 'app', headRepo: expected });
+  });
+});
 
 describe('filterTestableFiles', () => {
   const makeFile = (

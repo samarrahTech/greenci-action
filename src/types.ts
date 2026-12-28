@@ -58,6 +58,8 @@ export interface PRContext {
   baseRef: string;
   headSha: string;
   branch: string;
+  /** "owner/name" of the repository that `branch` is in: another one for a fork, '' when that was deleted. */
+  headRepo: string;
   /** From the pull_request event payload; sent only with `pr-description: true`. */
   title?: string;
   body?: string | null;
@@ -165,6 +167,8 @@ export interface RunReport {
   duration: number;
   tests: TestResult[];
   committedFiles: string[];
+  /** Set when the pull request comes from a fork: why its tests were not committed. */
+  commitSkipped?: string;
   /** Healed tests with their verdicts, for evidence in the PR report */
   healedTests?: GeneratedTest[];
   /** Failures the healer classified as likely real app regressions */
@@ -273,4 +277,6 @@ export interface MigrationReport {
   duration: number;
   /** Why the converted files could not be committed. */
   commitError?: string;
+  /** Set when the pull request comes from a fork: why its specs were not committed. */
+  commitSkipped?: string;
 }

@@ -147,7 +147,7 @@ function buildReportBody(report: RunReport): string {
       // Only a passing spec can reach the branch; a failing rewrite stays on
       // the runner and the file in the repo is untouched.
       const replaced =
-        test.passed && detail?.replacedExisting
+        test.passed && detail?.replacedExisting && !report.commitSkipped
           ? ' ♻️ **updated a spec file that was already in the repo**'
           : '';
       body += `- ${icon} \`${test.filename}\` (${dur}s)${replaced}\n`;
@@ -179,12 +179,16 @@ function buildReportBody(report: RunReport): string {
       const reason = healedTest.verdict?.reasoning || healedTest.description;
       body += `- \`${healedTest.filename}\` — ${reason}\n`;
     }
-    body += `\nHealed tests are committed to this PR — review the diff like any other change.\n\n`;
+    body += report.commitSkipped
+      ? '\n'
+      : `\nHealed tests are committed to this PR — review the diff like any other change.\n\n`;
   }
 
   // Tautologies dropped before running — say so, or the count looks lower
   // than what the model proposed for no visible reason.
   body += renderRejectedSection(report.rejectedTests);
+
+  if (report.commitSkipped) body += `⚠️ ${report.commitSkipped}\n\n`;
 
   // Committed files
   if (report.committedFiles.length > 0) {
