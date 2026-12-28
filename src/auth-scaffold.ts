@@ -181,6 +181,14 @@ export function hasTestCredentials(env: NodeJS.ProcessEnv = process.env): boolea
  */
 export type AuthFailureKind = 'missing-session' | 'setup-not-run' | 'setup-failed';
 
+/** Why a spec of each family was blocked, as one sentence; each caller adds its own next step. */
+export const AUTH_FAILURE_REASON: Record<AuthFailureKind, string> = {
+  'missing-session':
+    'Needs a signed-in session, and TEST_USER_EMAIL / TEST_USER_PASSWORD are not set',
+  'setup-not-run': 'Credentials are set but no session file existed when this spec ran',
+  'setup-failed': 'The login setup ran but could not sign in',
+};
+
 /** Which auth family (if any) a failure belongs to — null means "not auth". */
 export function classifyAuthFailure(
   error: string | undefined,

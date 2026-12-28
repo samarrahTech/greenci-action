@@ -138,6 +138,72 @@ describe('runConvertedSpecs', () => {
     expect(onDisk('e2e/login.spec.ts')).toBe('healed code');
   });
 
+  it("sends each spec's own Cypress original with its heal, as a requirement to keep", async () => {
+    const report = reportOf([
+      file('e2e/login.spec.ts', 'converted', 'converted login'),
+      file('e2e/cart.spec.ts', 'needs-review', 'converted cart'),
+    ]);
+    report.files[0].original = "cy.contains('Welcome back')";
+    (runTests as jest.Mock)
+      .mockResolvedValueOnce([
+        { filename: 'login.spec.ts', passed: false, duration: 1, error: 'e1' },
+        { filename: 'cart.spec.ts', passed: false, duration: 1, error: 'e2' },
+      ])
+      .mockImplementation(async (tests: GeneratedTest[]) =>
+        tests.map((t) => ({ filename: t.filename, passed: true, duration: 1 }))
+      );
+    // A fresh object per call: the healer sets its filename.
+    (llm.healTest as jest.Mock).mockImplementation(async () => heal('healed'));
+
+    await runConvertedSpecs(report, config, workDir, llm);
+
+    const calls = (llm.healTest as jest.Mock).mock.calls.map((c) => c[0]);
+    expect(calls.map((r) => r.test.filename)).toEqual(['login.spec.ts', 'cart.spec.ts']);
+    expect(calls[0].context.requirements).toMatch(
+      /^### Cypress original of this spec \(cypress\/e2e\/login\.cy\.ts\).*keep checking what it checks/
+    );
+    expect(calls[0].context.requirements).toContain("cy.contains('Welcome back')");
+    expect(calls[1].context.requirements).toBeUndefined();
+    expect(report.files.map((f) => f.run?.outcome)).toEqual(['healed', 'healed']);
+  });
+
+  it('runs a file that was already there, but never heals or changes it', async () => {
+    const report = reportOf([
+      file('e2e/login.spec.ts', 'skipped', 'mine'),
+      file('e2e/new.spec.ts', 'converted'),
+      // No code: nothing to run, for example a second test with the same target.
+      { ...file('e2e/twin.spec.ts', 'skipped'), code: '' },
+    ]);
+    (runTests as jest.Mock).mockResolvedValueOnce([
+      { filename: 'login.spec.ts', passed: false, duration: 1, error: 'locator not found' },
+      { filename: 'new.spec.ts', passed: true, duration: 1 },
+    ]);
+
+    await runConvertedSpecs(report, config, workDir, llm);
+
+    expect((runTests as jest.Mock).mock.calls[0][0]).toHaveLength(2);
+    expect(llm.healTest).not.toHaveBeenCalled();
+    expect(onDisk('e2e/login.spec.ts')).toBe('mine');
+    expect(report.files.map((f) => f.run?.outcome)).toEqual(['failing', 'passed', undefined]);
+    expect(report.files[0].run?.error).toContain('locator not found');
+  });
+
+  it('does not put code back through a link that a spec left at its path', async () => {
+    const report = reportOf([file('e2e/login.spec.ts', 'converted', 'converted code')]);
+    const outside = path.join(workDir, 'outside.txt');
+    fs.writeFileSync(outside, 'keep');
+    (runTests as jest.Mock).mockImplementationOnce(async () => {
+      fs.rmSync(path.join(workDir, 'e2e/login.spec.ts'));
+      fs.symlinkSync(outside, path.join(workDir, 'e2e/login.spec.ts'));
+      return [{ filename: 'login.spec.ts', passed: false, duration: 1, error: 'e' }];
+    });
+
+    await runConvertedSpecs(report, { ...config, maxRetries: 0 }, workDir, llm);
+
+    expect(fs.readFileSync(outside, 'utf-8')).toBe('keep');
+    expect(report.files[0].code).toBe('converted code');
+  });
+
   it('flags a suspected app bug and does not heal it', async () => {
     const report = reportOf([file('e2e/cart.spec.ts', 'converted', 'converted code')]);
     (runTests as jest.Mock).mockResolvedValueOnce([
@@ -246,7 +312,9 @@ describe('runConvertedSpecs', () => {
 
     expect(llm.healTest).not.toHaveBeenCalled();
     expect(report.files[0].run?.outcome).toBe('failing');
-    expect(report.files[0].run?.error).toMatch(/^Needs a signed-in session: set TEST_USER_EMAIL/);
+    expect(report.files[0].run?.error).toMatch(
+      /^Needs a signed-in session, and TEST_USER_EMAIL \/ TEST_USER_PASSWORD are not set\. Set them/
+    );
     expect(report.files[0].run?.error).toContain('ENOENT');
   });
 

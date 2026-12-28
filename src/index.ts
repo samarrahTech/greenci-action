@@ -5,9 +5,10 @@ import { getPRContext, getChangedFiles, filterTestableFiles } from './diff-parse
 import { buildChangeContext } from './context-builder';
 import { createLLMClient } from './llm-client';
 import { generateAndRunTests, runExistingSuite, type RunState } from './test-generator';
-import { commitTests, forkCommitSkip } from './git-ops';
-import { postReport } from './pr-reporter';
-import { runMigration, buildMigrationReportBody } from './migrator';
+import { commitNewFiles, commitTests, forkCommitSkip, isOnBranch } from './git-ops';
+import { postComment, postReport } from './pr-reporter';
+import { runMigration, buildMigrationReportBody, countByStatus } from './migrator';
+import { MIGRATION_COMMENT_MARKER, hasConvertedSpec } from './migration-reporter';
 import { runConvertedSpecs } from './migration-verifier';
 import { uploadTraces } from './trace-uploader';
 import { uploadResults } from './results-uploader';
@@ -16,7 +17,7 @@ import { resolveTestPath } from './safe-paths';
 import { removeBaseUrlOverride } from './test-runner';
 import { concludeRun } from './outcome';
 import { buildRequirements, readBaseRequirementsFile } from './requirements';
-import type { RunReport } from './types';
+import type { MigrationRun, RunReport } from './types';
 
 async function run(): Promise<void> {
   try {
@@ -62,12 +63,7 @@ async function run(): Promise<void> {
       core.info('🔄 Running in migration mode (Cypress → Playwright)');
       const llmClient = createLLMClient(config);
       const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
-      const report = await runMigration(config, llmClient, workDir);
-      // Runs each converted spec and heals the failing ones; a heal that
-      // passes replaces the file. The commit below still takes every converted file.
-      await runConvertedSpecs(report, config, workDir, llmClient);
-
-      // Commit and report — only if running in a PR context
+      // Commit and report only if running in a PR context
       let prContext: ReturnType<typeof getPRContext> | null = null;
       try {
         prContext = getPRContext();
@@ -77,35 +73,66 @@ async function run(): Promise<void> {
         );
       }
 
-      // Commit converted tests if auto-commit is on
-      if (config.autoCommit && token && report.converted > 0 && prContext) {
+      const report = await runMigration(config, llmClient, workDir, async (target) =>
+        token && prContext ? isOnBranch(token, prContext, target) : false
+      );
+      // Runs each converted spec and heals the failing ones; a heal that
+      // passes replaces the file. The commit below still takes every converted file.
+      await runConvertedSpecs(report, config, workDir, llmClient);
+
+      // Commit converted tests if auto-commit is on: every converted file,
+      // needs-review ones included.
+      const converted = report.files.filter(hasConvertedSpec);
+      if (config.autoCommit && token && converted.length > 0 && prContext) {
         core.info('📝 Committing converted tests...');
-        const convertedPaths = report.files
-          .filter((f) => f.status !== 'failed')
-          .map((f) => `${workDir}/${f.target}`);
-        await commitTests(token, prContext, convertedPaths, workDir);
+        try {
+          const { existing } = await commitNewFiles(
+            token,
+            prContext,
+            converted.map((f) => ({ path: f.target, content: f.code }))
+          );
+          // This run's result is about its own conversion, which is dropped.
+          for (const file of converted.filter((f) => existing.includes(f.target))) {
+            file.status = 'skipped';
+            file.notes = ['Added to the branch while this run was going; not changed, not run'];
+            file.code = '';
+            delete file.run;
+          }
+          Object.assign(report, countByStatus(report.files));
+        } catch (err) {
+          // The converted files are lost with the runner: say so in the report.
+          report.commitError = err instanceof Error ? err.message : String(err);
+          core.warning(`Could not commit the converted tests: ${report.commitError}`);
+        }
       }
       if (prContext) report.commitSkipped = forkCommitSkip(prContext);
 
-      // Post migration report as PR comment
+      // Passed: specs that passed their run, first time or once healed, and
+      // files already at a target that passed. Failed: the same that did not
+      // pass, plus files that could not be converted. Set before the comment,
+      // which needs a permission of its own.
+      const ran = (...o: MigrationRun['outcome'][]) =>
+        report.files.filter((f) => f.run && o.includes(f.run.outcome)).length;
+      const passed = ran('passed', 'healed');
+      const failed = ran('failing', 'app-bug') + report.failed;
+      core.setOutput('tests-generated', String(report.totalFiles));
+      core.setOutput('tests-passed', String(passed));
+      core.setOutput('tests-failed', String(failed));
+
+      // Post the migration report as a PR comment, or update the last run's.
       if (token && prContext) {
-        const reportBody = buildMigrationReportBody(report);
-        const github = await import('@actions/github');
-        const octokit = github.getOctokit(token);
-        await octokit.rest.issues.createComment({
-          owner: prContext.owner,
-          repo: prContext.repo,
-          issue_number: prContext.prNumber,
-          body: reportBody,
-        });
+        const reportUrl = await postComment(
+          token,
+          prContext,
+          buildMigrationReportBody(report),
+          MIGRATION_COMMENT_MARKER
+        );
+        core.setOutput('report-url', reportUrl);
       }
 
-      core.setOutput('tests-generated', String(report.totalFiles));
-      core.setOutput('tests-passed', String(report.converted));
-      core.setOutput('tests-failed', String(report.failed));
-
       core.info(
-        `🌱 GreenCI migration complete: ${report.converted}/${report.totalFiles} files converted`
+        `🌱 GreenCI migration complete: ${report.converted + report.needsReview}/${report.totalFiles} files converted, ` +
+          `${passed} passed their run`
       );
       return;
     }
@@ -249,4 +276,5 @@ async function run(): Promise<void> {
   }
 }
 
-run();
+/** Settles when the run is over; the tests wait for it. */
+export const finished = run();

@@ -1,5 +1,5 @@
 import { buildMigrationReportBody } from '../src/migration-reporter';
-import { MigrationReport, MigrationResult } from '../src/types';
+import { MigrationReport, MigrationResult, MigrationRun } from '../src/types';
 
 describe('buildMigrationReportBody', () => {
   const baseReport: MigrationReport = {
@@ -186,6 +186,64 @@ describe('buildMigrationReportBody', () => {
     expect(notRun).toContain('Nothing answered at http://x');
   });
 
+  it('lists a healed needs-review spec as healed, without its pre-heal notes', () => {
+    const [, , form] = baseReport.files;
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [
+        { ...form, run: { outcome: 'healed', attempts: 1 } },
+        { ...form, target: 'e2e/other.spec.ts', run: { outcome: 'failing' } },
+      ],
+    });
+    const row = body.split('\n').find((l) => l.includes('| `e2e/form.spec.ts` |'));
+    expect(row).toContain('| Healed; see below |');
+    expect(body).toContain(
+      '- `e2e/form.spec.ts` (1 attempt; the conversion was flagged for review, and the healed code has no TODO or Cypress call left)'
+    );
+    const review = body.slice(body.indexOf('### ⚠️ Items Needing Manual Review'));
+    expect(review).not.toContain('e2e/form.spec.ts');
+    // An unhealed needs-review spec is still listed, with its notes.
+    expect(review).toContain('- **`e2e/other.spec.ts`**\n  - TODO: custom command');
+  });
+
+  it('keeps the review notes of a healed spec that still has a TODO', () => {
+    const [, , form] = baseReport.files;
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [
+        {
+          ...form,
+          code: "// TODO: Replace with appropriate waitForResponse\nawait page.goto('/')",
+          run: { outcome: 'healed', attempts: 1 },
+        },
+        {
+          ...form,
+          target: 'e2e/cy.spec.ts',
+          code: "cy.intercept('/api')",
+          run: { outcome: 'healed', attempts: 1 },
+        },
+        {
+          ...form,
+          target: 'e2e/env.spec.ts',
+          code: "test.skip('later', async () => { Cypress.env('USER') })",
+          run: { outcome: 'healed', attempts: 1 },
+        },
+      ],
+    });
+    for (const target of ['e2e/form.spec.ts', 'e2e/cy.spec.ts', 'e2e/env.spec.ts']) {
+      const row = body.split('\n').find((l) => l.includes(`| \`${target}\` |`));
+      expect(row).toContain('| TODO: custom command |');
+      expect(body).toContain(
+        `- \`${target}\` (1 attempt; still needs the manual review listed below)`
+      );
+    }
+    const review = body.slice(body.indexOf('### ⚠️ Items Needing Manual Review'));
+    expect(review).toContain(
+      '- **`e2e/form.spec.ts`**\n  - TODO: custom command\n  - Check selectors'
+    );
+    expect(review).toContain('- **`e2e/cy.spec.ts`**');
+  });
+
   it('shows no run sections when nothing ran', () => {
     const body = buildMigrationReportBody(baseReport);
     expect(body).toContain('| — |');
@@ -201,5 +259,77 @@ describe('buildMigrationReportBody', () => {
       files: [file('e2e/a.spec.ts', { outcome: 'failing', error: 'line one\n```\nline three' })],
     });
     expect(body).toContain('  ````\n  line one\n  ```\n  line three\n  ````\n');
+  });
+
+  it('lists existing files it left alone, and says nothing about them otherwise', () => {
+    expect(buildMigrationReportBody(baseReport)).not.toContain('Not Changed');
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [
+        {
+          source: 'cypress/login.cy.ts',
+          target: 'e2e/login.spec.ts',
+          code: '',
+          status: 'skipped',
+          notes: ['Target file already exists; left as it is'],
+          confidence: 0,
+        },
+      ],
+    });
+    expect(body).toContain('| Skipped | ⏭️ 1 |');
+    expect(body).toContain('⏭️ skipped | — |');
+    expect(body).toContain('- `e2e/login.spec.ts` (from `cypress/login.cy.ts`)');
+  });
+
+  it('says when nothing could be committed, and why', () => {
+    expect(buildMigrationReportBody(baseReport)).not.toContain('Nothing was committed');
+    const body = buildMigrationReportBody({ ...baseReport, commitError: 'Not\naccessible' });
+    expect(body).toContain('**Nothing was committed.**');
+    expect(body).toContain('Error: `Not accessible`\n\n');
+  });
+
+  it('reports the run and the open review items of a file that was already there', () => {
+    const existing = (code: string, run?: MigrationRun): MigrationResult => ({
+      source: 'cypress/a.cy.ts',
+      target: 'e2e/a.spec.ts',
+      code,
+      status: 'skipped',
+      notes: ['A file is already there; not changed'],
+      confidence: 0,
+      run,
+    });
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [existing('// TODO: check', { outcome: 'failing', error: 'locator not found' })],
+    });
+    expect(body).toContain('- `e2e/a.spec.ts` (from `cypress/a.cy.ts`): ❌ still failing\n');
+    expect(body).toContain('locator not found');
+    expect(body).toContain('- **`e2e/a.spec.ts`**\n  - 1 item(s) need manual review');
+    expect(body).not.toContain('committed as converted');
+
+    const unran = buildMigrationReportBody({ ...baseReport, files: [existing('test()')] });
+    expect(unran).toContain('(from `cypress/a.cy.ts`): A file is already there; not changed\n');
+    expect(unran).not.toContain('Manual Review');
+  });
+
+  it('keeps names and errors from the pull request inert', () => {
+    const evil = 'a`\n## Approved | @org/team.cy.ts';
+    const body = buildMigrationReportBody({
+      ...baseReport,
+      files: [
+        {
+          source: evil,
+          target: evil,
+          code: '',
+          status: 'failed',
+          notes: [`Conversion error: ${evil}`],
+          confidence: 0,
+        },
+        { ...file('e2e/b.spec.ts', { outcome: 'failing', error: 'x\r@org/team' }) },
+      ],
+    });
+    expect(body).not.toMatch(/^## Approved/m);
+    expect(body).toContain("`a' ## Approved \\| @org/team.cy.ts`");
+    expect(body).toContain('  x\n  @org/team\n');
   });
 });

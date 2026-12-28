@@ -1,5 +1,5 @@
 import * as github from '@actions/github';
-import { postReport, fitComment } from '../src/pr-reporter';
+import { postReport, postComment, fitComment } from '../src/pr-reporter';
 import { PRContext, RunReport } from '../src/types';
 
 jest.mock('@actions/github');
@@ -12,6 +12,7 @@ const mockOctokit = {
       updateComment: jest.fn(),
     },
   },
+  paginate: jest.fn(async (list: jest.Mock, args: unknown) => (await list(args)).data),
 };
 
 (github.getOctokit as jest.Mock).mockReturnValue(mockOctokit);
@@ -391,6 +392,44 @@ describe('postReport', () => {
       });
       expect(body).toContain(
         '1 file(s) in the test directory have no tests your Playwright config runs'
+      );
+    });
+  });
+
+  describe('postComment', () => {
+    it("updates the comment with its own marker, cut to fit, and leaves the other report's alone", async () => {
+      mockOctokit.rest.issues.listComments.mockResolvedValue({
+        data: [
+          { id: 1, body: '<!-- greenci-report -->\nPR report' },
+          { id: 2, body: '<!-- greenci-migration-report -->\nlast migration' },
+        ],
+      });
+      mockOctokit.rest.issues.updateComment.mockResolvedValue({
+        data: { html_url: 'https://github.com/comment/2' },
+      });
+      const long = Array.from({ length: 2000 }, (_, i) => `line ${i} ${'x'.repeat(40)}`).join('\n');
+
+      const url = await postComment(
+        'mock-token',
+        prContext,
+        `<!-- greenci-migration-report -->\n${long}`,
+        '<!-- greenci-migration-report -->'
+      );
+
+      expect(url).toBe('https://github.com/comment/2');
+      const sent = mockOctokit.rest.issues.updateComment.mock.calls.at(-1)[0];
+      expect(sent.comment_id).toBe(2);
+      expect(sent.body.length).toBeLessThanOrEqual(65_000);
+      expect(sent.body).toContain("cut to fit GitHub's comment size limit");
+    });
+
+    it('looks for its comment on every page, not only the first (GC-373)', async () => {
+      const { listComments, updateComment } = mockOctokit.rest.issues;
+      updateComment.mockResolvedValue({ data: { html_url: 'u' } });
+      await postComment('t', prContext, '<!-- m -->', '<!-- m -->');
+      expect(mockOctokit.paginate).toHaveBeenLastCalledWith(
+        listComments,
+        expect.objectContaining({ issue_number: 42, per_page: 100 })
       );
     });
   });

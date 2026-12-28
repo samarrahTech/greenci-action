@@ -2,6 +2,25 @@
 
 Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x release. Each section below is also the text of its GitHub Release. Releases before 1.6.0 are on the [Releases page](https://github.com/samarrahTech/greenci-action/releases).
 
+## Unreleased
+
+### Changed
+- **Migrate mode: `tests-passed` and `tests-failed` now count run results.** `tests-passed` is the number of specs that passed their run, first time or once healed (before, it was the number converted). `tests-failed` is the number that still fail or look like an app bug, plus the files that could not be converted (before, only the latter). A Playwright file that was already at a Cypress test's target path is run and counted too. A spec that was not run counts in neither. If your workflow gates on these outputs in migrate mode, check the new numbers. `tests-generated` is unchanged.
+- Migrate mode updates its PR comment on each run instead of posting a new one, and sets `report-url` to it.
+- Migrate mode leaves a leading `test-dir` folder out of a converted spec's path: with `cypress-dir: cypress` and `test-dir: e2e`, `cypress/e2e/login.cy.ts` becomes `e2e/login.spec.ts`, not `e2e/e2e/login.spec.ts`. Before, the spec at the longer path was committed but never run.
+- Migrate mode stops with an error, and changes nothing, when `test-dir` is `cypress-dir` or a folder in it. Before, a converted spec could replace its own Cypress test, and the next run converted the converted specs again. Set `test-dir` to a folder outside `cypress-dir`.
+- When the AI refinement of a Cypress test fails, for example because the API cannot be reached, the converted spec is listed for manual review and starts with a TODO comment that says so. Before, it was reported as refined.
+
+### Fixed
+- **Migrate mode never replaces a spec that already exists.** Before, every run converted every Cypress test again and overwrote the file at the target path, including one you had written or edited. Now a file that is there stays as it is, also when an earlier run converted it. GreenCI runs it without healing it, and the migration comment shows the result. A file that is on the branch but not in the checkout, because the job was run again on an older commit or the file was pushed while the run was going, is listed as skipped and not run. A Cypress test that changes after its conversion is not converted again until you delete its Playwright spec.
+- When the converted tests cannot be committed, for example because the workflow has no `contents: write` permission, the run no longer stops there: the outputs are set, and the migration comment says that nothing was committed (posting it needs `pull-requests: write`).
+- Migrate mode does not read or write through symbolic links. A Cypress test or a target path that is or passes through a link is reported as failed, and a `cypress-dir` that is a link stops the run: set the real path. The commit holds the converted code itself, not what is on the runner's disk after the tests ran.
+- A migration where every converted file needs manual review is now committed. Before, nothing was committed unless at least one file converted cleanly.
+- When migrate mode heals a converted spec, the healer now gets the Cypress spec it was converted from (its first 8,000 characters) and is told to keep checking what it checks. Same in hosted and BYO-LLM modes.
+- GreenCI finds its own PR comment also when the pull request has more than 30 comments. Before, it posted a new one on each run there.
+- A migration comment for a large suite is cut to fit GitHub's comment size limit, as the PR-run comment is, instead of failing to post.
+- A healed migrate spec whose healed code has no TODO or Cypress call left is no longer listed under "Items Needing Manual Review" with notes about the code the heal replaced. One that still has them stays listed, and the healed list says so.
+
 ## v1.8.0
 
 ### Added

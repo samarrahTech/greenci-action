@@ -503,16 +503,11 @@ describe('GreenCIClient', () => {
       expect(result).toBe('refined code');
     });
 
-    it('should return static conversion on API error', async () => {
-      (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 400 });
-      const result = await client.migrateTest!('cy source', 'static code', mockConfig);
-      expect(result).toBe('static code');
-    });
-
-    it('should return static conversion on fetch error', async () => {
-      (global.fetch as jest.Mock).mockRejectedValue(new Error('fail'));
-      const result = await client.migrateTest!('cy source', 'static code', mockConfig);
-      expect(result).toBe('static code');
+    it('throws on an API error, so the caller does not take it for a refinement', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 429 });
+      await expect(client.migrateTest!('cy source', 'static code', mockConfig)).rejects.toThrow(
+        'returned 429'
+      );
     });
   });
 });

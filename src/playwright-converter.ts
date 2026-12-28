@@ -184,6 +184,31 @@ const CONVERSION_RULES: ConversionRule[] = [
   { pattern: /cy\.request\s*\(\s*([^)]+)\)/g, replace: 'await request.get($1)' },
 ];
 
+/**
+ * What in converted code still needs a person: unconverted cy.* commands and
+ * Cypress.* globals, and TODO comments. Also checked on a healed spec's code.
+ */
+export function leftovers(code: string): {
+  notes: string[];
+  unconvertedCount: number;
+  todoCount: number;
+} {
+  const notes: string[] = [];
+  const remainingCy = code.match(/\bcy\.\w+/g) || [];
+  const remainingCypressEnv = code.match(/\bCypress\.\w+/g) || [];
+  if (remainingCy.length > 0) {
+    notes.push(`Unconverted Cypress commands: ${[...new Set(remainingCy)].join(', ')}`);
+  }
+  if (remainingCypressEnv.length > 0) {
+    notes.push(`Unconverted Cypress globals: ${[...new Set(remainingCypressEnv)].join(', ')}`);
+  }
+  const todoCount = (code.match(/\/\/ TODO:/g) || []).length;
+  if (todoCount > 0) {
+    notes.push(`${todoCount} item(s) need manual review (marked with TODO)`);
+  }
+  return { notes, unconvertedCount: remainingCy.length + remainingCypressEnv.length, todoCount };
+}
+
 export function convertCypressToPlaywright(source: string): {
   code: string;
   notes: string[];
@@ -193,7 +218,7 @@ export function convertCypressToPlaywright(source: string): {
   let code = source;
 
   // Count total Cypress patterns for confidence scoring
-  const cypressPatternCount = (code.match(/cy\.\w+/g) || []).length;
+  const cypressPatternCount = (code.match(/\bcy\.\w+/g) || []).length;
   const cypressEnvCount = (code.match(/Cypress\.env/g) || []).length;
   const totalCypressPatterns = cypressPatternCount + cypressEnvCount;
 
@@ -213,27 +238,14 @@ export function convertCypressToPlaywright(source: string): {
     return `await request.${method.toLowerCase()}(`;
   });
 
-  // Check for remaining unconverted patterns
-  const remainingCy = code.match(/cy\.\w+/g) || [];
-  const remainingCypressEnv = code.match(/Cypress\.\w+/g) || [];
-  if (remainingCy.length > 0) {
-    notes.push(`Unconverted Cypress commands: ${[...new Set(remainingCy)].join(', ')}`);
-  }
-  if (remainingCypressEnv.length > 0) {
-    notes.push(`Unconverted Cypress globals: ${[...new Set(remainingCypressEnv)].join(', ')}`);
-  }
-
-  // Check for TODOs we added
-  const todoCount = (code.match(/\/\/ TODO:/g) || []).length;
-  if (todoCount > 0) {
-    notes.push(`${todoCount} item(s) need manual review (marked with TODO)`);
-  }
+  const left = leftovers(code);
+  notes.push(...left.notes);
+  const { unconvertedCount, todoCount } = left;
 
   // Add Playwright imports
   code = addPlaywrightImports(code);
 
   // Calculate confidence
-  const unconvertedCount = remainingCy.length + remainingCypressEnv.length;
   let confidence =
     totalCypressPatterns > 0
       ? Math.max(0.1, 1 - (unconvertedCount + todoCount) / totalCypressPatterns)

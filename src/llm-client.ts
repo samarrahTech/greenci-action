@@ -125,32 +125,23 @@ class GreenCIClient implements ILLMClient {
   ): Promise<string> {
     core.info('Calling GreenCI API for migration refinement');
 
-    try {
-      const response = await fetch(`${config.greenCIApiUrl}/v1/migrate`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${config.apiKey}`,
-        },
-        body: JSON.stringify({
-          cypressSource,
-          staticConversion,
-          model: config.llmModel || undefined,
-          prompt: MIGRATION_PROMPT,
-        }),
-      });
+    const response = await fetch(`${config.greenCIApiUrl}/v1/migrate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify({
+        cypressSource,
+        staticConversion,
+        model: config.llmModel || undefined,
+        prompt: MIGRATION_PROMPT,
+      }),
+    });
+    if (!response.ok) throw new Error(`GreenCI migrate API returned ${response.status}`);
 
-      if (!response.ok) {
-        core.warning(`GreenCI migrate API returned ${response.status}, using static conversion`);
-        return staticConversion;
-      }
-
-      const data = (await response.json()) as { code: string };
-      return data.code;
-    } catch (error) {
-      core.warning(`GreenCI migrate API failed: ${error}. Using static conversion.`);
-      return staticConversion;
-    }
+    const data = (await response.json()) as { code: string };
+    return data.code;
   }
 
   async generateTests(context: ChangeContext, config: ActionConfig): Promise<GenerateResult> {

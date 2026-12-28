@@ -33438,7 +33438,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.AUTH_SETUP_FILENAME = exports.STORAGE_STATE_PATH = void 0;
+exports.AUTH_FAILURE_REASON = exports.AUTH_SETUP_FILENAME = exports.STORAGE_STATE_PATH = void 0;
 exports.authSetupPath = authSetupPath;
 exports.needsAuthScaffold = needsAuthScaffold;
 exports.loginPathFromJourneys = loginPathFromJourneys;
@@ -33594,6 +33594,12 @@ function writeAuthScaffold(workDir, testDir, loginPath) {
 function hasTestCredentials(env = process.env) {
     return Boolean(env.TEST_USER_EMAIL && env.TEST_USER_PASSWORD);
 }
+/** Why a spec of each family was blocked, as one sentence; each caller adds its own next step. */
+exports.AUTH_FAILURE_REASON = {
+    'missing-session': 'Needs a signed-in session, and TEST_USER_EMAIL / TEST_USER_PASSWORD are not set',
+    'setup-not-run': 'Credentials are set but no session file existed when this spec ran',
+    'setup-failed': 'The login setup ran but could not sign in',
+};
 /** Which auth family (if any) a failure belongs to — null means "not auth". */
 function classifyAuthFailure(error, opts = {}) {
     if (!error)
@@ -35480,6 +35486,8 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.forkCommitSkip = forkCommitSkip;
 exports.commitTests = commitTests;
+exports.commitNewFiles = commitNewFiles;
+exports.isOnBranch = isOnBranch;
 exports.unchangedOnDefaultBranch = unchangedOnDefaultBranch;
 exports.createBootstrapPR = createBootstrapPR;
 const core = __importStar(__nccwpck_require__(7484));
@@ -35498,6 +35506,7 @@ function forkCommitSkip(prContext) {
         return undefined;
     return 'The tests were not committed: this pull request comes from a fork, and GreenCI commits only to branches of this repository.';
 }
+/** Commits the files, as they are on disk, on top of the pull request's branch. */
 async function commitTests(token, prContext, testFiles, workDir) {
     if (testFiles.length === 0) {
         core.info('No test files to commit');
@@ -35508,68 +35517,123 @@ async function commitTests(token, prContext, testFiles, workDir) {
         core.warning(skip);
         return [];
     }
-    const octokit = github.getOctokit(token);
-    const committedFiles = [];
-    // Get the current commit tree
-    const { data: ref } = await octokit.rest.git.getRef({
-        owner: prContext.owner,
-        repo: prContext.repo,
-        ref: `heads/${prContext.branch}`,
-    });
-    const { data: commit } = await octokit.rest.git.getCommit({
-        owner: prContext.owner,
-        repo: prContext.repo,
-        commit_sha: ref.object.sha,
-    });
-    // Create blobs for each test file
-    const treeItems = [];
+    const files = [];
     for (const filePath of testFiles) {
         if (!fs.existsSync(filePath)) {
             core.warning(`Test file not found, skipping: ${filePath}`);
             continue;
         }
-        const content = fs.readFileSync(filePath, 'utf-8');
-        const relativePath = path.relative(workDir, filePath);
+        files.push({
+            path: path.relative(workDir, filePath),
+            content: fs.readFileSync(filePath, 'utf-8'),
+        });
+    }
+    const octokit = github.getOctokit(token);
+    await commitOnto(octokit, prContext, await branchHead(octokit, prContext), files);
+    return files.map((f) => f.path);
+}
+/**
+ * Commits only the files that the pull request's branch does not have, and
+ * returns the paths of the others as `existing`. The check reads the commit
+ * that the new one is built on, and the ref moves only forward, so a file pushed
+ * while the run was going is not replaced. The content comes from the caller:
+ * the specs have run by now, and could have changed what is on disk.
+ */
+async function commitNewFiles(token, prContext, files) {
+    const skip = forkCommitSkip(prContext);
+    if (skip) {
+        core.warning(skip);
+        return { committed: [], existing: [] };
+    }
+    const octokit = github.getOctokit(token);
+    const head = await branchHead(octokit, prContext);
+    const fresh = [];
+    const existing = [];
+    for (const file of files) {
+        if ((await entryAt(octokit, prContext, file.path, head)) !== null)
+            existing.push(file.path);
+        else
+            fresh.push(file);
+    }
+    await commitOnto(octokit, prContext, head, fresh);
+    return { committed: fresh.map((f) => f.path), existing };
+}
+async function branchHead(octokit, prContext) {
+    const { data } = await octokit.rest.git.getRef({
+        owner: prContext.owner,
+        repo: prContext.repo,
+        ref: `heads/${prContext.branch}`,
+    });
+    return data.object.sha;
+}
+async function commitOnto(octokit, prContext, parent, files) {
+    if (files.length === 0)
+        return;
+    const { owner, repo } = prContext;
+    const { data: commit } = await octokit.rest.git.getCommit({ owner, repo, commit_sha: parent });
+    const treeItems = [];
+    for (const file of files) {
         const { data: blob } = await octokit.rest.git.createBlob({
-            owner: prContext.owner,
-            repo: prContext.repo,
-            content,
+            owner,
+            repo,
+            content: file.content,
             encoding: 'utf-8',
         });
         treeItems.push({
-            path: relativePath,
+            path: file.path.split(path.sep).join('/'),
             mode: '100644',
             type: 'blob',
             sha: blob.sha,
         });
-        committedFiles.push(relativePath);
     }
-    if (treeItems.length === 0)
-        return [];
-    // Create tree
     const { data: tree } = await octokit.rest.git.createTree({
-        owner: prContext.owner,
-        repo: prContext.repo,
+        owner,
+        repo,
         base_tree: commit.tree.sha,
         tree: treeItems,
     });
-    // Create commit
     const { data: newCommit } = await octokit.rest.git.createCommit({
-        owner: prContext.owner,
-        repo: prContext.repo,
+        owner,
+        repo,
         message: '🤖 GreenCI: Add AI-generated E2E tests',
         tree: tree.sha,
-        parents: [ref.object.sha],
+        parents: [parent],
     });
-    // Update reference
     await octokit.rest.git.updateRef({
-        owner: prContext.owner,
-        repo: prContext.repo,
+        owner,
+        repo,
         ref: `heads/${prContext.branch}`,
         sha: newCommit.sha,
     });
-    core.info(`Committed ${committedFiles.length} test file(s) to ${prContext.branch}`);
-    return committedFiles;
+    core.info(`Committed ${files.length} test file(s) to ${prContext.branch}`);
+}
+/**
+ * Whether the pull request's branch has something at the path now. The checkout
+ * can be older: "Re-run jobs" checks out the commit of the first run.
+ */
+async function isOnBranch(token, prContext, relativePath) {
+    // The branch is in the fork, and nothing is committed there.
+    if (forkCommitSkip(prContext))
+        return false;
+    const octokit = github.getOctokit(token);
+    return (await entryAt(octokit, prContext, relativePath, prContext.branch)) !== null;
+}
+/** Null when the ref has nothing there. Throws when the API cannot say: callers write on null. */
+async function entryAt(octokit, prContext, relativePath, ref) {
+    try {
+        const { data } = await octokit.rest.repos.getContent({
+            owner: prContext.owner,
+            repo: prContext.repo,
+            path: relativePath.split(path.sep).join('/'),
+            ref,
+        });
+        return data;
+    }
+    catch (err) {
+        if (err.status === 404)
+            return null;
+        throw err;
+    }
 }
 /**
  * True when each file, as it was in the checkout before GreenCI changed it,
@@ -35735,6 +35799,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.finished = void 0;
 const core = __importStar(__nccwpck_require__(7484));
 const path = __importStar(__nccwpck_require__(6928));
 const config_1 = __nccwpck_require__(2973);
@@ -35745,6 +35810,7 @@ const test_generator_1 = __nccwpck_require__(1779);
 const git_ops_1 = __nccwpck_require__(7482);
 const pr_reporter_1 = __nccwpck_require__(6183);
 const migrator_1 = __nccwpck_require__(1440);
+const migration_reporter_1 = __nccwpck_require__(5649);
 const migration_verifier_1 = __nccwpck_require__(2802);
 const trace_uploader_1 = __nccwpck_require__(8441);
 const results_uploader_1 = __nccwpck_require__(6444);
@@ -35791,11 +35857,7 @@ async function run() {
             core.info('🔄 Running in migration mode (Cypress → Playwright)');
             const llmClient = (0, llm_client_1.createLLMClient)(config);
             const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
-            const report = await (0, migrator_1.runMigration)(config, llmClient, workDir);
-            // Runs each converted spec and heals the failing ones; a heal that
-            // passes replaces the file. The commit below still takes every converted file.
-            await (0, migration_verifier_1.runConvertedSpecs)(report, config, workDir, llmClient);
-            // Commit and report — only if running in a PR context
+            // Commit and report only if running in a PR context
             let prContext = null;
             try {
                 prContext = (0, diff_parser_1.getPRContext)();
@@ -35803,32 +35865,51 @@ async function run() {
             catch {
                 core.info('ℹ️ No PR context — skipping commit and PR comment (migration results are in the output)');
             }
-            // Commit converted tests if auto-commit is on
-            if (config.autoCommit && token && report.converted > 0 && prContext) {
+            const report = await (0, migrator_1.runMigration)(config, llmClient, workDir, async (target) => token && prContext ? (0, git_ops_1.isOnBranch)(token, prContext, target) : false);
+            // Runs each converted spec and heals the failing ones; a heal that
+            // passes replaces the file. The commit below still takes every converted file.
+            await (0, migration_verifier_1.runConvertedSpecs)(report, config, workDir, llmClient);
+            // Commit converted tests if auto-commit is on: every converted file,
+            // needs-review ones included.
+            const converted = report.files.filter(migration_reporter_1.hasConvertedSpec);
+            if (config.autoCommit && token && converted.length > 0 && prContext) {
                 core.info('📝 Committing converted tests...');
-                const convertedPaths = report.files
-                    .filter((f) => f.status !== 'failed')
-                    .map((f) => `${workDir}/${f.target}`);
-                await (0, git_ops_1.commitTests)(token, prContext, convertedPaths, workDir);
+                try {
+                    const { existing } = await (0, git_ops_1.commitNewFiles)(token, prContext, converted.map((f) => ({ path: f.target, content: f.code })));
+                    // This run's result is about its own conversion, which is dropped.
+                    for (const file of converted.filter((f) => existing.includes(f.target))) {
+                        file.status = 'skipped';
+                        file.notes = ['Added to the branch while this run was going; not changed, not run'];
+                        file.code = '';
+                        delete file.run;
+                    }
+                    Object.assign(report, (0, migrator_1.countByStatus)(report.files));
+                }
+                catch (err) {
+                    // The converted files are lost with the runner: say so in the report.
+                    report.commitError = err instanceof Error ? err.message : String(err);
+                    core.warning(`Could not commit the converted tests: ${report.commitError}`);
+                }
             }
             if (prContext)
                 report.commitSkipped = (0, git_ops_1.forkCommitSkip)(prContext);
-            // Post migration report as PR comment
-            if (token && prContext) {
-                const reportBody = (0, migrator_1.buildMigrationReportBody)(report);
-                const github = await Promise.resolve().then(() => __importStar(__nccwpck_require__(3228)));
-                const octokit = github.getOctokit(token);
-                await octokit.rest.issues.createComment({
-                    owner: prContext.owner,
-                    repo: prContext.repo,
-                    issue_number: prContext.prNumber,
-                    body: reportBody,
-                });
-            }
+            // Passed: specs that passed their run, first time or once healed, and
+            // files already at a target that passed. Failed: the same that did not
+            // pass, plus files that could not be converted. Set before the comment,
+            // which needs a permission of its own.
+            const ran = (...o) => report.files.filter((f) => f.run && o.includes(f.run.outcome)).length;
+            const passed = ran('passed', 'healed');
+            const failed = ran('failing', 'app-bug') + report.failed;
             core.setOutput('tests-generated', String(report.totalFiles));
-            core.setOutput('tests-passed', String(report.converted));
-            core.setOutput('tests-failed', String(report.failed));
-            core.info(`🌱 GreenCI migration complete: ${report.converted}/${report.totalFiles} files converted`);
+            core.setOutput('tests-passed', String(passed));
+            core.setOutput('tests-failed', String(failed));
+            // Post the migration report as a PR comment, or update the last run's.
+            if (token && prContext) {
+                const reportUrl = await (0, pr_reporter_1.postComment)(token, prContext, (0, migrator_1.buildMigrationReportBody)(report), migration_reporter_1.MIGRATION_COMMENT_MARKER);
+                core.setOutput('report-url', reportUrl);
+            }
+            core.info(`🌱 GreenCI migration complete: ${report.converted + report.needsReview}/${report.totalFiles} files converted, ` +
+                `${passed} passed their run`);
             return;
         }
         // 1. Get PR context
@@ -35951,7 +36032,8 @@ async function run() {
         (0, test_runner_1.removeBaseUrlOverride)(process.env.GITHUB_WORKSPACE || process.cwd());
     }
 }
-run();
+/** Settles when the run is over; the tests wait for it. */
+exports.finished = run();
 
 
 /***/ },
@@ -36106,31 +36188,23 @@ async function readErrorBody(response) {
 class GreenCIClient {
     async migrateTest(cypressSource, staticConversion, config) {
         core.info('Calling GreenCI API for migration refinement');
-        try {
-            const response = await fetch(`${config.greenCIApiUrl}/v1/migrate`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${config.apiKey}`,
-                },
-                body: JSON.stringify({
-                    cypressSource,
-                    staticConversion,
-                    model: config.llmModel || undefined,
-                    prompt: MIGRATION_PROMPT,
-                }),
-            });
-            if (!response.ok) {
-                core.warning(`GreenCI migrate API returned ${response.status}, using static conversion`);
-                return staticConversion;
-            }
-            const data = (await response.json());
-            return data.code;
-        }
-        catch (error) {
-            core.warning(`GreenCI migrate API failed: ${error}. Using static conversion.`);
-            return staticConversion;
-        }
+        const response = await fetch(`${config.greenCIApiUrl}/v1/migrate`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${config.apiKey}`,
+            },
+            body: JSON.stringify({
+                cypressSource,
+                staticConversion,
+                model: config.llmModel || undefined,
+                prompt: MIGRATION_PROMPT,
+            }),
+        });
+        if (!response.ok)
+            throw new Error(`GreenCI migrate API returned ${response.status}`);
+        const data = (await response.json());
+        return data.code;
     }
     async generateTests(context, config) {
         core.info(`Calling GreenCI API at ${config.greenCIApiUrl}/v1/generate`);
@@ -36285,17 +36359,41 @@ class GreenCIClient {
 /***/ },
 
 /***/ 5649
-(__unused_webpack_module, exports) {
+(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.MIGRATION_COMMENT_MARKER = void 0;
+exports.hasConvertedSpec = hasConvertedSpec;
+exports.isExisting = isExisting;
 exports.buildMigrationReportBody = buildMigrationReportBody;
-const COMMENT_MARKER = '<!-- greenci-migration-report -->';
+const playwright_converter_1 = __nccwpck_require__(5945);
+const pr_reporter_1 = __nccwpck_require__(6183);
+const STATUS_ICON = {
+    converted: '✅',
+    'needs-review': '⚠️',
+    failed: '❌',
+    skipped: '⏭️',
+};
+exports.MIGRATION_COMMENT_MARKER = '<!-- greenci-migration-report -->';
+/** True for a result with a converted spec on disk: to run, and to commit. */
+function hasConvertedSpec(file) {
+    return file.status === 'converted' || file.status === 'needs-review';
+}
+/** True for a file that was at the target before this run converted anything to it. */
+function isExisting(file) {
+    return file.status === 'skipped';
+}
+/** A path as a code span, also inside a table cell. A pull request chooses its file names. */
+function codeSpan(p) {
+    return (0, pr_reporter_1.inertText)(p).replace(/\|/g, '\\|');
+}
 function buildMigrationReportBody(report) {
     const duration = (report.duration / 1000).toFixed(1);
+    const skipped = report.files.filter(isExisting);
     const statusEmoji = report.failed === 0 ? '✅' : '⚠️';
-    let body = `${COMMENT_MARKER}\n`;
+    let body = `${exports.MIGRATION_COMMENT_MARKER}\n`;
     body += `## ${statusEmoji} GreenCI Cypress → Playwright Migration Report\n\n`;
     // Summary
     body += `| Metric | Value |\n`;
@@ -36304,7 +36402,12 @@ function buildMigrationReportBody(report) {
     body += `| Converted | ✅ ${report.converted} |\n`;
     body += `| Needs Review | ⚠️ ${report.needsReview} |\n`;
     body += `| Failed | ❌ ${report.failed} |\n`;
+    if (skipped.length > 0)
+        body += `| Skipped | ⏭️ ${skipped.length} |\n`;
     body += `| Duration | ${duration}s |\n\n`;
+    if (report.commitError !== undefined) {
+        body += `> ⚠️ **Nothing was committed.** The converted files are not on this branch, also where a section below says they are. Give the workflow \`contents: write\` permission if it does not have it, and run it again. Error: ${(0, pr_reporter_1.inertText)(report.commitError)}\n\n`;
+    }
     if (report.commitSkipped)
         body += `⚠️ ${report.commitSkipped}\n\n`;
     const fate = report.commitSkipped ? 'They were not committed' : 'They are committed as converted';
@@ -36314,21 +36417,31 @@ function buildMigrationReportBody(report) {
         body += `| Source | Target | Status | Confidence | Ran | Notes |\n`;
         body += `|--------|--------|--------|------------|-----|-------|\n`;
         for (const file of report.files) {
-            const statusIcon = file.status === 'converted' ? '✅' : file.status === 'needs-review' ? '⚠️' : '❌';
-            const confidence = `${Math.round(file.confidence * 100)}%`;
-            const notes = file.notes.length > 0 ? file.notes[0] : '-';
+            const statusIcon = STATUS_ICON[file.status];
+            const confidence = file.status === 'skipped' ? '—' : `${Math.round(file.confidence * 100)}%`;
+            const notes = clearedByHeal(file)
+                ? 'Healed; see below'
+                : file.notes.length > 0
+                    ? noteText(file, file.notes[0])
+                    : '-';
             const ran = runLabel(file.run);
-            body += `| \`${file.source}\` | \`${file.target}\` | ${statusIcon} ${file.status} | ${confidence} | ${ran} | ${notes} |\n`;
+            body += `| ${codeSpan(file.source)} | ${codeSpan(file.target)} | ${statusIcon} ${file.status} | ${confidence} | ${ran} | ${notes} |\n`;
         }
         body += '\n';
     }
-    const withOutcome = (o) => report.files.filter((f) => f.run?.outcome === o);
+    const withOutcome = (o) => report.files.filter((f) => !isExisting(f) && f.run?.outcome === o);
     const healed = withOutcome('healed');
     if (healed.length > 0) {
         body += `### 🔧 Converted Specs GreenCI Healed\n\n`;
         body += `These failed their first run and the self-healer fixed them. ${report.commitSkipped ? 'The healed versions were not committed' : 'The committed file is the healed version; review it against the Cypress original'}:\n\n`;
-        for (const file of healed)
-            body += `- \`${file.target}\` (${attemptsText(file.run)})\n`;
+        for (const file of healed) {
+            const flagged = file.status !== 'needs-review'
+                ? ''
+                : clearedByHeal(file)
+                    ? '; the conversion was flagged for review, and the healed code has no TODO or Cypress call left'
+                    : '; still needs the manual review listed below';
+            body += `- ${codeSpan(file.target)} (${attemptsText(file.run)}${flagged})\n`;
+        }
         body += '\n';
     }
     const bugs = withOutcome('app-bug');
@@ -36336,7 +36449,7 @@ function buildMigrationReportBody(report) {
         body += `### 🚨 Possible App Bugs\n\n`;
         body += `These fail in a way the self-healer judged a likely bug in the app, not in the test, so it did not change them. ${fate}:\n\n`;
         for (const file of bugs) {
-            body += `- \`${file.target}\`\n`;
+            body += `- ${codeSpan(file.target)}\n`;
             if (file.run?.reasoning)
                 body += detailsBlock('Why', file.run.reasoning);
             if (file.run?.error)
@@ -36350,7 +36463,7 @@ function buildMigrationReportBody(report) {
         body += `These failed when run and were not healed. ${fate}; fix them before relying on them:\n\n`;
         for (const file of failing) {
             const tried = file.run?.attempts ? ` (${attemptsText(file.run)})` : '';
-            body += `- \`${file.target}\`${tried}\n`;
+            body += `- ${codeSpan(file.target)}${tried}\n`;
             if (file.run?.error)
                 body += detailsBlock('Error', file.run.error);
         }
@@ -36361,21 +36474,35 @@ function buildMigrationReportBody(report) {
         body += `### ⏸️ Converted Specs Not Run\n\n`;
         body += `Nothing answered at the app, so these were not checked or healed. ${fate}:\n\n`;
         for (const file of notRun) {
-            body += `- \`${file.target}\`\n`;
+            body += `- ${codeSpan(file.target)}\n`;
             if (file.run?.error)
                 body += detailsBlock('Error', file.run.error);
         }
         body += '\n';
     }
-    // Manual review items
-    const reviewFiles = report.files.filter((f) => f.status === 'needs-review');
-    if (reviewFiles.length > 0) {
+    // Manual review items. A healed file with nothing left to review is
+    // listed above instead: its notes are about code the heal replaced.
+    const reviewFiles = report.files.filter((f) => f.status === 'needs-review' && !clearedByHeal(f));
+    // An earlier run may have converted it with something left to review.
+    const existingToReview = skipped.filter((f) => (0, playwright_converter_1.leftovers)(f.code).notes.length > 0);
+    if (reviewFiles.length + existingToReview.length > 0) {
         body += `### ⚠️ Items Needing Manual Review\n\n`;
-        for (const file of reviewFiles) {
-            body += `- **\`${file.target}\`**\n`;
-            for (const note of file.notes) {
+        for (const file of [...reviewFiles, ...existingToReview]) {
+            body += `- **${codeSpan(file.target)}**\n`;
+            for (const note of isExisting(file) ? (0, playwright_converter_1.leftovers)(file.code).notes : file.notes) {
                 body += `  - ${note}\n`;
             }
+        }
+        body += '\n';
+    }
+    if (skipped.length > 0) {
+        body += `### ⏭️ Existing Files, Not Changed\n\n`;
+        body += `A file was already at each of these paths: one you wrote, or one an earlier run converted. GreenCI did not change it, also when its Cypress test has changed since, and ran it if this run's checkout has it. To convert a test again, delete its Playwright file and run the migration again:\n\n`;
+        for (const file of skipped) {
+            const result = file.run ? runLabel(file.run) : file.notes[0];
+            body += `- ${codeSpan(file.target)} (from ${codeSpan(file.source)}): ${result}\n`;
+            if (file.run?.error)
+                body += detailsBlock('Error', file.run.error);
         }
         body += '\n';
     }
@@ -36384,7 +36511,7 @@ function buildMigrationReportBody(report) {
     if (failedFiles.length > 0) {
         body += `### ❌ Failed Conversions\n\n`;
         for (const file of failedFiles) {
-            body += `- **\`${file.source}\`**: ${file.notes.join('; ')}\n`;
+            body += `- **${codeSpan(file.source)}**: ${noteText(file, file.notes.join('; '))}\n`;
         }
         body += '\n';
     }
@@ -36399,6 +36526,17 @@ function buildMigrationReportBody(report) {
     body += `---\n`;
     body += `*Generated by [GreenCI](https://greenci.ai) 🌱*\n`;
     return body;
+}
+/**
+ * A healed spec whose code no longer has what conversion flags (see
+ * leftovers). A heal fixes the failing step, which often leaves the rest.
+ */
+function clearedByHeal(file) {
+    return file.run?.outcome === 'healed' && (0, playwright_converter_1.leftovers)(file.code).notes.length === 0;
+}
+/** A failure's note holds error text, which can quote a file name. */
+function noteText(file, note) {
+    return file.status === 'failed' ? codeSpan(note) : note;
 }
 function runLabel(run) {
     switch (run?.outcome) {
@@ -36426,7 +36564,7 @@ function attemptsText(run) {
  * backtick run in the text so it cannot close the block early.
  */
 function detailsBlock(summary, text) {
-    const lines = text.split('\n').slice(0, 5);
+    const lines = text.split(/\r\n?|\n/).slice(0, 5);
     let longest = 0;
     for (const run of lines.join('\n').match(/`+/g) ?? [])
         longest = Math.max(longest, run.length);
@@ -36483,7 +36621,11 @@ const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
 const test_runner_1 = __nccwpck_require__(7194);
 const self_healer_1 = __nccwpck_require__(6523);
+const auth_scaffold_1 = __nccwpck_require__(7972);
 const context_builder_1 = __nccwpck_require__(3070);
+const requirements_1 = __nccwpck_require__(6475);
+const migration_reporter_1 = __nccwpck_require__(5649);
+const safe_paths_1 = __nccwpck_require__(3);
 const MAX_RUN_ERROR = 1000;
 /**
  * Run each converted spec once against the app and send the ones that fail
@@ -36491,11 +36633,13 @@ const MAX_RUN_ERROR = 1000;
  * heals each, a suspected app bug is flagged and not healed, and nothing is
  * healed when the app does not answer. A heal that passes replaces the
  * converted file on disk; every other file keeps its converted code. What
- * gets committed does not change: every converted file. A failure to set up
+ * gets committed does not change: every converted file. A file that was already
+ * at a target is run too, but never healed, so the report and the outputs of a
+ * later run still cover what an earlier run converted. A failure to set up
  * Playwright leaves the files without a run result.
  */
 async function runConvertedSpecs(report, config, workDir, llmClient) {
-    const files = report.files.filter((f) => f.status !== 'failed');
+    const files = report.files.filter((f) => (0, migration_reporter_1.hasConvertedSpec)(f) || ((0, migration_reporter_1.isExisting)(f) && f.code));
     if (files.length === 0)
         return;
     try {
@@ -36536,12 +36680,23 @@ async function verify(files, config, workDir, llmClient) {
         .map((result, i) => ({ i, test: specs[i], result }))
         .filter(({ result }) => !result.passed);
     // The healer skips a result that says nothing answered (it logs each one),
-    // so an app that is down spends no heal requests here.
+    // so an app that is down spends no heal requests here. One call per spec:
+    // each heal request carries that spec's own Cypress original.
     let healing;
     if (failing.length > 0) {
         if (config.maxRetries > 0)
             core.info(`🔧 Sending ${failing.length} failing converted spec(s) to the self-healer...`);
-        healing = await (0, self_healer_1.healFailedTests)(failing.map(({ test, result }) => ({ test, result })), (0, context_builder_1.emptyChangeContext)('migrate: specs converted from Cypress to Playwright'), config, llmClient, workDir, undefined, session);
+        healing = { healed: [], results: [], attempts: [], suspectedBugs: [], authBlocked: [] };
+        for (const { i, test, result } of failing) {
+            const one = await (0, self_healer_1.healFailedTests)([{ test, result }], healContext(files[i]), 
+            // No attempts still tells an app that is down or a sign-in block apart.
+            (0, migration_reporter_1.isExisting)(files[i]) ? { ...config, maxRetries: 0 } : config, llmClient, workDir, undefined, session);
+            healing.healed.push(...one.healed);
+            healing.results.push(...one.results);
+            healing.attempts.push(...one.attempts);
+            healing.suspectedBugs.push(...one.suspectedBugs);
+            healing.authBlocked.push(...one.authBlocked);
+        }
     }
     const runs = initial.map(() => ({ outcome: 'passed' }));
     failing.forEach(({ i, test }, j) => {
@@ -36587,10 +36742,29 @@ async function verify(files, config, workDir, llmClient) {
     core.info(`🏃 Converted specs: ${count('passed')} passed first time, ${count('healed')} healed, ` +
         `${count('failing')} still failing, ${count('app-bug')} suspected app bug, ${count('not-run')} not run`);
 }
-const SIGN_IN = {
-    'missing-session': 'Needs a signed-in session: set TEST_USER_EMAIL and TEST_USER_PASSWORD so GreenCI can sign in. Not healed.',
-    'setup-not-run': 'Credentials are set but no session file existed when this spec ran (is auth.setup.ts wired into your Playwright config?). Not healed.',
-    'setup-failed': 'The login setup ran but could not sign in; its output is below. Not healed.',
+/**
+ * The heal context for one converted spec: its Cypress original, sent as a
+ * requirements block, so a heal keeps testing what the Cypress spec tested
+ * (the heal prompts say never to change an assertion against requirements).
+ */
+function healContext({ source, original }) {
+    const context = (0, context_builder_1.emptyChangeContext)('migrate: specs converted from Cypress to Playwright');
+    if (original?.trim()) {
+        context.requirements = (0, requirements_1.assembleRequirements)([
+            {
+                label: `Cypress original of this spec (${source.replace(/[\r\n]+/g, ' ')}): the failing test was converted from it. ` +
+                    'A fix must keep checking what it checks: the same pages, actions and assertions',
+                text: original.trim(),
+            },
+        ]).text;
+    }
+    return context;
+}
+/** What to do about each sign-in block, after its reason. */
+const SIGN_IN_NEXT = {
+    'missing-session': 'Set them so GreenCI can sign in.',
+    'setup-not-run': 'Is auth.setup.ts wired into your Playwright config?',
+    'setup-failed': 'Its output is below.',
 };
 /**
  * `result` carries the converted spec's own failure: the committed file is
@@ -36619,7 +36793,7 @@ function describeFailure(f) {
     }
     let note = '';
     if (signIn)
-        note = SIGN_IN[signIn];
+        note = `${auth_scaffold_1.AUTH_FAILURE_REASON[signIn]}. ${SIGN_IN_NEXT[signIn]} Not healed.`;
     else if (wentDown !== undefined)
         note = `Nothing answered at ${wentDown || 'the app'} during a heal rerun, so healing stopped. The converted spec's failure:`;
     return {
@@ -36641,6 +36815,8 @@ function restore(workDir, target, code) {
     if (readOrNull(workDir, target) === code)
         return;
     try {
+        // The specs have run by now and could have put a link there.
+        (0, safe_paths_1.assertNoLinks)(workDir, path.resolve(workDir, target));
         fs.writeFileSync(path.resolve(workDir, target), code, 'utf-8');
     }
     catch (err) {
@@ -36692,6 +36868,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.buildMigrationReportBody = void 0;
 exports.runMigration = runMigration;
+exports.countByStatus = countByStatus;
 const core = __importStar(__nccwpck_require__(7484));
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
@@ -36699,10 +36876,26 @@ const cypress_parser_1 = __nccwpck_require__(5790);
 const playwright_converter_1 = __nccwpck_require__(5945);
 const migration_reporter_1 = __nccwpck_require__(5649);
 Object.defineProperty(exports, "buildMigrationReportBody", ({ enumerable: true, get: function () { return migration_reporter_1.buildMigrationReportBody; } }));
-async function runMigration(config, llmClient, workDir) {
+const safe_paths_1 = __nccwpck_require__(3);
+const REFINEMENT_TODO = '// TODO: The AI refinement failed, so only the conversion rules were applied. ' +
+    'To try again, delete this file and run the migration again.';
+/**
+ * A target file that already exists is never replaced, whoever wrote it: its
+ * Cypress test is reported as skipped, with the file's code, so that the file is
+ * still run and reported. Git cannot tell GreenCI's own file from one that
+ * somebody edited since (an amended commit keeps GreenCI's message). So a
+ * Cypress test that changes after its conversion is not converted again.
+ *
+ * `isOnBranch` is asked about each target that the checkout does not have. One
+ * that is only on the pull request's branch is not run: the run was started, or
+ * approved, for the commit in the checkout.
+ */
+async function runMigration(config, llmClient, workDir, isOnBranch = async () => false) {
     const startTime = Date.now();
     const cypressDir = path.resolve(workDir, config.cypressDir);
-    const targetDir = path.resolve(workDir, config.testDir);
+    // Before the scan: the names of the files behind a link would be reported.
+    (0, safe_paths_1.assertNoLinks)(workDir, cypressDir);
+    assertTargetsOutside(cypressDir, path.resolve(workDir, config.testDir), config);
     core.info(`📂 Scanning Cypress directory: ${cypressDir}`);
     const cypressFiles = (0, cypress_parser_1.scanCypressDirectory)(cypressDir);
     if (cypressFiles.length === 0) {
@@ -36717,21 +36910,30 @@ async function runMigration(config, llmClient, workDir) {
         };
     }
     core.info(`Found ${cypressFiles.length} Cypress test file(s)`);
-    // Ensure target directory exists
-    fs.mkdirSync(targetDir, { recursive: true });
     const results = [];
     for (const filePath of cypressFiles) {
         core.info(`🔄 Converting: ${path.relative(workDir, filePath)}`);
-        const result = await convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir);
+        const { source, target } = conversionPaths(filePath, cypressDir, config.testDir, workDir);
+        const taken = results.some((r) => r.target === target && r.status !== 'failed');
+        const result = taken
+            ? {
+                source,
+                target,
+                code: '',
+                status: 'skipped',
+                notes: ['Not converted: another Cypress test has the same target. Rename one of the two'],
+                confidence: 0,
+            }
+            : await convertFile(source, target, config, llmClient, workDir, isOnBranch);
         results.push(result);
         const icon = result.status === 'converted' ? '✅' : result.status === 'needs-review' ? '⚠️' : '❌';
-        core.info(`  ${icon} ${result.status} (confidence: ${Math.round(result.confidence * 100)}%)`);
+        core.info(result.status === 'skipped'
+            ? `  ⏭️ skipped: ${result.target} already exists`
+            : `  ${icon} ${result.status} (confidence: ${Math.round(result.confidence * 100)}%)`);
     }
     const report = {
         totalFiles: cypressFiles.length,
-        converted: results.filter((r) => r.status === 'converted').length,
-        needsReview: results.filter((r) => r.status === 'needs-review').length,
-        failed: results.filter((r) => r.status === 'failed').length,
+        ...countByStatus(results),
         files: results,
         duration: Date.now() - startTime,
     };
@@ -36740,18 +36942,73 @@ async function runMigration(config, llmClient, workDir) {
     core.info(`  Converted: ${report.converted}`);
     core.info(`  Needs Review: ${report.needsReview}`);
     core.info(`  Failed: ${report.failed}`);
+    core.info(`  Skipped: ${results.filter((r) => r.status === 'skipped').length}`);
     return report;
 }
-async function convertFile(filePath, cypressDir, targetDir, config, llmClient, workDir) {
-    const relativePath = path.relative(cypressDir, filePath);
-    // Convert filename: *.cy.ts → *.spec.ts
-    const targetFilename = relativePath
+function countByStatus(files) {
+    const count = (status) => files.filter((f) => f.status === status).length;
+    return {
+        converted: count('converted'),
+        needsReview: count('needs-review'),
+        failed: count('failed'),
+    };
+}
+/**
+ * A target inside cypress-dir can be a Cypress test itself (*.spec.ts is a
+ * Cypress name too), and the next run would take each converted spec for one.
+ */
+function assertTargetsOutside(cypressDir, testRoot, config) {
+    const fromCypress = path.relative(cypressDir, testRoot);
+    if (fromCypress === '..' || fromCypress.startsWith(`..${path.sep}`))
+        return;
+    throw new Error(`Migrate mode cannot write to test-dir "${config.testDir}": it is cypress-dir "${config.cypressDir}" or a folder in it, ` +
+        'so Cypress tests and converted specs would be mixed up. Nothing was changed. Set test-dir to a folder outside cypress-dir.');
+}
+/** The Cypress file and its Playwright target, both from `workDir`: *.cy.ts becomes *.spec.ts. */
+function conversionPaths(filePath, cypressDir, testDir, workDir) {
+    let name = path
+        .relative(cypressDir, filePath)
         .replace(/\.cy\.(ts|js)x?$/, '.spec.$1')
         .replace(/\.spec\.(ts|js)x?$/, '.spec.$1');
-    const targetPath = path.join(targetDir, targetFilename);
-    const source = path.relative(workDir, filePath);
-    const target = path.relative(workDir, targetPath);
+    // resolveTestPath, which finds the file to run and to heal, drops a leading
+    // test-dir. A target that kept it (e2e/e2e/a.spec.ts) would mean one file
+    // here and another one there.
+    while (name.startsWith(`${testDir}/`))
+        name = name.slice(testDir.length + 1);
+    return {
+        source: path.relative(workDir, filePath),
+        target: path.relative(workDir, path.resolve(workDir, testDir, name)),
+    };
+}
+/** Writes a file that does not exist yet, and never through a link. */
+function writeNew(workDir, targetPath, code) {
+    (0, safe_paths_1.assertNoLinks)(workDir, targetPath);
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, code, { encoding: 'utf-8', flag: 'wx' });
+}
+async function convertFile(source, target, config, llmClient, workDir, isOnBranch) {
+    const filePath = path.resolve(workDir, source);
+    const targetPath = path.resolve(workDir, target);
     try {
+        // The content goes to the LLM and into a commit, and the pull request can
+        // make either path a link to any file on the runner.
+        (0, safe_paths_1.assertNoLinks)(workDir, filePath);
+        (0, safe_paths_1.assertNoLinks)(workDir, targetPath);
+        const inCheckout = fs.existsSync(targetPath);
+        if (inCheckout || (await isOnBranch(target))) {
+            return {
+                source,
+                target,
+                code: inCheckout ? fs.readFileSync(targetPath, 'utf-8') : '',
+                status: 'skipped',
+                notes: [
+                    inCheckout
+                        ? 'A file is already there; not changed'
+                        : "On the branch, but not in this run's checkout; not changed, not run",
+                ],
+                confidence: 0,
+            };
+        }
         const fileInfo = (0, cypress_parser_1.parseCypressFile)(filePath);
         // Step 1: Static conversion
         const { code: staticCode, notes, confidence: staticConfidence, } = (0, playwright_converter_1.convertCypressToPlaywright)(fileInfo.rawSource);
@@ -36763,20 +37020,21 @@ async function convertFile(filePath, cypressDir, targetDir, config, llmClient, w
             try {
                 core.info(`  🤖 Sending to LLM for refinement...`);
                 const refined = await llmClient.migrateTest(fileInfo.rawSource, staticCode, config);
-                if (refined && refined.trim().length > 0) {
-                    finalCode = refined;
-                    finalConfidence = Math.min(1, staticConfidence + 0.15);
-                    allNotes.push('LLM refinement applied');
-                }
+                if (!refined?.trim())
+                    throw new Error('the answer was empty');
+                finalCode = refined;
+                finalConfidence = Math.min(1, staticConfidence + 0.15);
+                allNotes.push('LLM refinement applied');
             }
             catch (error) {
                 core.warning(`  LLM refinement failed: ${error}. Using static conversion.`);
-                allNotes.push('LLM refinement failed, using static conversion only');
+                // Later runs do not convert this file again, so the file itself says it.
+                finalCode = `${REFINEMENT_TODO}\n${staticCode}`;
+                allNotes.unshift('TODO: LLM refinement failed, using static conversion only');
             }
         }
         // Write converted file
-        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.writeFileSync(targetPath, finalCode, 'utf-8');
+        writeNew(workDir, targetPath, finalCode);
         // Determine status
         let status = 'converted';
         if (finalConfidence < 0.5 ||
@@ -36787,6 +37045,7 @@ async function convertFile(filePath, cypressDir, targetDir, config, llmClient, w
             source,
             target,
             code: finalCode,
+            original: fileInfo.rawSource,
             status,
             notes: allNotes,
             confidence: finalConfidence,
@@ -37096,6 +37355,7 @@ function fileFilter(pathSuffix) {
  * Applied before LLM refinement pass.
  */
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.leftovers = leftovers;
 exports.convertCypressToPlaywright = convertCypressToPlaywright;
 const CONVERSION_RULES = [
     // Test structure
@@ -37240,11 +37500,31 @@ const CONVERSION_RULES = [
     },
     { pattern: /cy\.request\s*\(\s*([^)]+)\)/g, replace: 'await request.get($1)' },
 ];
+/**
+ * What in converted code still needs a person: unconverted cy.* commands and
+ * Cypress.* globals, and TODO comments. Also checked on a healed spec's code.
+ */
+function leftovers(code) {
+    const notes = [];
+    const remainingCy = code.match(/\bcy\.\w+/g) || [];
+    const remainingCypressEnv = code.match(/\bCypress\.\w+/g) || [];
+    if (remainingCy.length > 0) {
+        notes.push(`Unconverted Cypress commands: ${[...new Set(remainingCy)].join(', ')}`);
+    }
+    if (remainingCypressEnv.length > 0) {
+        notes.push(`Unconverted Cypress globals: ${[...new Set(remainingCypressEnv)].join(', ')}`);
+    }
+    const todoCount = (code.match(/\/\/ TODO:/g) || []).length;
+    if (todoCount > 0) {
+        notes.push(`${todoCount} item(s) need manual review (marked with TODO)`);
+    }
+    return { notes, unconvertedCount: remainingCy.length + remainingCypressEnv.length, todoCount };
+}
 function convertCypressToPlaywright(source) {
     const notes = [];
     let code = source;
     // Count total Cypress patterns for confidence scoring
-    const cypressPatternCount = (code.match(/cy\.\w+/g) || []).length;
+    const cypressPatternCount = (code.match(/\bcy\.\w+/g) || []).length;
     const cypressEnvCount = (code.match(/Cypress\.env/g) || []).length;
     const totalCypressPatterns = cypressPatternCount + cypressEnvCount;
     // Apply conversion rules
@@ -37261,24 +37541,12 @@ function convertCypressToPlaywright(source) {
     code = code.replace(/await request\.(GET|POST|PUT|DELETE|PATCH)\(/g, (_, method) => {
         return `await request.${method.toLowerCase()}(`;
     });
-    // Check for remaining unconverted patterns
-    const remainingCy = code.match(/cy\.\w+/g) || [];
-    const remainingCypressEnv = code.match(/Cypress\.\w+/g) || [];
-    if (remainingCy.length > 0) {
-        notes.push(`Unconverted Cypress commands: ${[...new Set(remainingCy)].join(', ')}`);
-    }
-    if (remainingCypressEnv.length > 0) {
-        notes.push(`Unconverted Cypress globals: ${[...new Set(remainingCypressEnv)].join(', ')}`);
-    }
-    // Check for TODOs we added
-    const todoCount = (code.match(/\/\/ TODO:/g) || []).length;
-    if (todoCount > 0) {
-        notes.push(`${todoCount} item(s) need manual review (marked with TODO)`);
-    }
+    const left = leftovers(code);
+    notes.push(...left.notes);
+    const { unconvertedCount, todoCount } = left;
     // Add Playwright imports
     code = addPlaywrightImports(code);
     // Calculate confidence
-    const unconvertedCount = remainingCy.length + remainingCypressEnv.length;
     let confidence = totalCypressPatterns > 0
         ? Math.max(0.1, 1 - (unconvertedCount + todoCount) / totalCypressPatterns)
         : 0.9;
@@ -37345,22 +37613,32 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.postReport = postReport;
+exports.postComment = postComment;
 exports.fitComment = fitComment;
+exports.inertText = inertText;
 const github = __importStar(__nccwpck_require__(3228));
 const assertion_lint_1 = __nccwpck_require__(3473);
 const COMMENT_MARKER = '<!-- greenci-report -->';
 /** Test titles listed across the whole comment, to stay far below GitHub's 65,536-character limit. */
 const MAX_TITLES_IN_COMMENT = 100;
 async function postReport(token, prContext, report) {
+    return postComment(token, prContext, buildReportBody(report), COMMENT_MARKER);
+}
+/**
+ * Post a report comment cut to fit GitHub's limit, or update the one an
+ * earlier run posted (found by its marker). Returns the comment's URL.
+ */
+async function postComment(token, prContext, report, marker) {
     const octokit = github.getOctokit(token);
-    const body = fitComment(buildReportBody(report));
+    const body = fitComment(report);
     // Check for existing GreenCI comment to update
-    const { data: comments } = await octokit.rest.issues.listComments({
+    const comments = await octokit.paginate(octokit.rest.issues.listComments, {
         owner: prContext.owner,
         repo: prContext.repo,
         issue_number: prContext.prNumber,
+        per_page: 100,
     });
-    const existingComment = comments.find((c) => c.body?.includes(COMMENT_MARKER));
+    const existingComment = comments.find((c) => c.body?.includes(marker));
     if (existingComment) {
         const { data } = await octokit.rest.issues.updateComment({
             owner: prContext.owner,
@@ -38751,6 +39029,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.ALLOWED_SUFFIX = exports.UnsafeTestPathError = void 0;
 exports.resolveTestPath = resolveTestPath;
 exports.assertSafeToWrite = assertSafeToWrite;
+exports.assertNoLinks = assertNoLinks;
 exports.isInsideRoot = isInsideRoot;
 exports.realPathOrSelf = realPathOrSelf;
 exports.isSafeTestPath = isSafeTestPath;
@@ -38856,6 +39135,27 @@ function assertSafeToWrite(root, absolute) {
     // The parent chain must not escape via a link either.
     if (!isInsideRoot(root, path.dirname(absolute))) {
         throw new UnsafeTestPathError(absolute, 'resolves outside the test directory via a symlinked parent');
+    }
+}
+/**
+ * Throws when p lies outside root, or when p or a folder between them is a
+ * symbolic link. Parts that do not exist yet are fine, so this also guards a
+ * recursive mkdir. root itself may be reached through a link.
+ */
+function assertNoLinks(root, p) {
+    const relative = path.relative(root, p);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        throw new Error(`${relative} is outside the repository`);
+    }
+    let current = root;
+    for (const part of relative.split(path.sep)) {
+        current = path.join(current, part);
+        const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+        if (!stat)
+            return;
+        if (stat.isSymbolicLink()) {
+            throw new Error(`${path.relative(root, current)} is a symbolic link`);
+        }
     }
 }
 /** True when p, with every symlink resolved, is root or lies under it. */
@@ -38964,12 +39264,7 @@ async function healFailedTests(failedTests, context, config, llmClient, workDir,
         // don't spend LLM calls on them — route to the credentials instructions.
         const authKind = (0, auth_scaffold_1.classifyAuthFailure)(result.error, { hasCredentials: (0, auth_scaffold_1.hasTestCredentials)() });
         if (authKind) {
-            const why = {
-                'missing-session': `🔐 ${test.filename} needs login credentials — skipping heal (see PR instructions)`,
-                'setup-not-run': `🔐 ${test.filename}: credentials are set but no session file existed when this spec ran — skipping heal`,
-                'setup-failed': `🔐 ${test.filename} blocked: the login setup ran but could not sign in — skipping heal`,
-            };
-            core.warning(why[authKind]);
+            core.warning(`🔐 ${test.filename}: ${auth_scaffold_1.AUTH_FAILURE_REASON[authKind]} — skipping heal`);
             authBlocked.push({ filename: test.filename, error: result.error, kind: authKind });
             results.push(result);
             continue;

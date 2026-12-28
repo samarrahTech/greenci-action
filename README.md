@@ -325,15 +325,17 @@ GreenCI can automatically migrate your Cypress E2E tests to Playwright:
     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+This step replaces the GreenCI step of the [Quick Start](#quick-start) workflow; keep the rest of it, including `on: pull_request`, the `contents: write` and `pull-requests: write` permissions, and the steps that install and start your app. Without a pull request (for example on `workflow_dispatch`) nothing is committed or commented, so the converted files are lost with the runner. In migrate mode, `tests-passed` and `tests-failed` count the results of these specs, and a file that could not be converted counts as failed. When the migration is done, take the `mode: migrate` step out again.
+
 ### How Migration Works
 
 1. **Scans** your Cypress test directory for `.cy.ts`, `.cy.js`, `.spec.ts`, `.spec.js` files
 2. **Parses** each file to understand Cypress commands, test structure, fixtures, and custom commands
 3. **Converts** using static rules for common patterns (`cy.get` → `page.locator`, `cy.visit` → `page.goto`, etc.)
 4. **Refines** with LLM to handle complex patterns, improve selectors, and ensure proper async/await
-5. **Writes** converted Playwright tests to your target directory
+5. **Writes** converted Playwright tests to `test-dir`, which must be a folder outside `cypress-dir`. A file that is already there is never changed, also when an earlier run converted it. Its Cypress test is listed as skipped, and the file is run and reported with the others. A file that is on the branch but not in this run's checkout, for example because it was pushed later, is listed and not run. To convert a test again, for example because it changed, delete its Playwright spec
 6. **Runs** each converted spec once against your app (`base-url`), so start your app in the workflow if you want this check to mean something
-7. **Heals** each converted spec that fails, as generated tests are healed: up to `max-retries` attempts per spec (`max-retries: 0` turns this off), and a healed version that passes replaces the converted file. A failure that looks like a bug in your app is flagged and not healed, and when nothing answers at `base-url` nothing is healed and the specs are reported as not run. Every converted spec is committed whether or not it passes (nothing is committed on a pull request from a fork)
+7. **Heals** each converted spec that fails, as generated tests are healed: up to `max-retries` attempts per spec (`max-retries: 0` turns this off), and a healed version that passes replaces the converted file. A failure that looks like a bug in your app is flagged and not healed, and when nothing answers at `base-url` nothing is healed and the specs are reported as not run. With `auto-commit` on, every converted spec is committed whether or not it passes (nothing is committed on a pull request from a fork)
 8. **Reports** a detailed migration summary as a PR comment
 
 ### Migration Report
@@ -342,6 +344,7 @@ The PR comment includes:
 - ✅ Successfully converted files
 - ⚠️ Files needing manual review (with specific notes)
 - ❌ Failed conversions
+- ⏭️ Existing files, which were not changed, with the result of their run
 - 🏃 How each converted spec's run went: passed first time, healed (with the number of attempts), still failing (with the error), suspected app bug (with the healer's reasoning), or not run
 - 📋 Next steps for completing the migration
 
@@ -393,7 +396,7 @@ GreenCI posts a detailed summary comment on your PR:
 - The repository name (`owner/repo`) and, if set, `project-id`, so usage is counted against your project on the dashboard
 - On bootstrap: the page content of the app pages your journeys name, as loaded in a headless browser without signing in (or the HTML your server returns, if the browser cannot load a page)
 - On self-heal: the failing test's code, its error output, the PR diff on pull request runs (cut to 30,000 characters), and Playwright's accessibility snapshot of the page the test had reached when it failed, with the path of the test's last `page.goto` before the failing line when the source shows one (roles, labels and visible text, which can include the test user's data on signed-in pages; capped at 8,000 characters; the snapshot itself is not stored, but the heal verdict's short reasoning, which is stored and shown in the PR report, can quote it; set `page-snapshot: false` to leave the snapshot out; Playwright's error output can still quote text from the page)
-- On migrate: your Cypress test source
+- On migrate: your Cypress test source, once to convert it and again (its first 8,000 characters) with each heal of its converted spec
 - If `project-id` is set: Playwright trace archives for the dashboard (these hold DOM snapshots and screenshots of failing pages, whatever `page-snapshot` is set to)
 
 The GreenCI API forwards these to its LLM provider, a third party with its own data terms, to write or fix tests.

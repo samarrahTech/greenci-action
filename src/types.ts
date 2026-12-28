@@ -242,7 +242,10 @@ export interface MigrationResult {
   source: string;
   target: string;
   code: string;
-  status: 'converted' | 'needs-review' | 'failed';
+  /** The Cypress source it was converted from. */
+  original?: string;
+  /** skipped: a file is already at the target. It was not changed; `code` is its content. */
+  status: 'converted' | 'needs-review' | 'failed' | 'skipped';
   notes: string[];
   confidence: number;
   /** The converted spec's run against the app (and its heal); absent when Playwright could not be set up. */
@@ -272,6 +275,8 @@ export interface MigrationReport {
   failed: number;
   files: MigrationResult[];
   duration: number;
+  /** Why the converted files could not be committed. */
+  commitError?: string;
   /** Set when the pull request comes from a fork: why its specs were not committed. */
   commitSkipped?: string;
 }

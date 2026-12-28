@@ -125,6 +125,27 @@ export function assertSafeToWrite(root: string, absolute: string): void {
   }
 }
 
+/**
+ * Throws when p lies outside root, or when p or a folder between them is a
+ * symbolic link. Parts that do not exist yet are fine, so this also guards a
+ * recursive mkdir. root itself may be reached through a link.
+ */
+export function assertNoLinks(root: string, p: string): void {
+  const relative = path.relative(root, p);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error(`${relative} is outside the repository`);
+  }
+  let current = root;
+  for (const part of relative.split(path.sep)) {
+    current = path.join(current, part);
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (stat.isSymbolicLink()) {
+      throw new Error(`${path.relative(root, current)} is a symbolic link`);
+    }
+  }
+}
+
 /** True when p, with every symlink resolved, is root or lies under it. */
 export function isInsideRoot(root: string, p: string): boolean {
   const realRoot = realPathOrSelf(root);
