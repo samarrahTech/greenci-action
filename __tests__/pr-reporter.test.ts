@@ -23,6 +23,7 @@ const prContext: PRContext = {
   baseSha: 'base',
   baseRef: 'main',
   headSha: 'head',
+  headRepo: 'owner/repo',
   branch: 'feature',
 };
 
@@ -63,6 +64,27 @@ describe('postReport', () => {
     expect(mockOctokit.rest.issues.createComment).toHaveBeenCalledWith(
       expect.objectContaining({ issue_number: 42 })
     );
+  });
+
+  it('does not claim a commit that was skipped', async () => {
+    mockOctokit.rest.issues.listComments.mockResolvedValue({ data: [] });
+    mockOctokit.rest.issues.createComment.mockResolvedValue({ data: { html_url: 'u' } });
+    const healed: RunReport = {
+      ...report,
+      healedTests: [{ filename: 'e2e/a.spec.ts', code: '', description: 'healed' }],
+      testDetails: { 'e2e/a.spec.ts': { titles: [], moreTitles: 0, replacedExisting: true } },
+    };
+    await postReport('mock-token', prContext, healed);
+    await postReport('mock-token', prContext, {
+      ...healed,
+      committedFiles: [],
+      commitSkipped: 'The tests were not committed: fork.',
+    });
+    const [committed, { body }] = mockOctokit.rest.issues.createComment.mock.calls.map((c) => c[0]);
+    expect(committed.body).toMatch(/are committed to this PR/);
+    expect(committed.body).toMatch(/updated a spec file/);
+    expect(body).toContain('⚠️ The tests were not committed: fork.');
+    expect(body).not.toMatch(/are committed to this PR|updated a spec file/);
   });
 
   it('should update existing comment with marker', async () => {

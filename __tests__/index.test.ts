@@ -11,6 +11,7 @@ jest.mock('../src/test-generator');
 jest.mock('../src/git-ops');
 jest.mock('../src/pr-reporter');
 jest.mock('../src/migrator');
+jest.mock('../src/bootstrap-runner');
 jest.mock('../src/migration-verifier');
 jest.mock('../src/trace-uploader');
 // Real fetch otherwise: every generate-path test POSTed to the production
@@ -23,9 +24,10 @@ import { getPRContext, getChangedFiles, filterTestableFiles } from '../src/diff-
 import { buildChangeContext } from '../src/context-builder';
 import { createLLMClient } from '../src/llm-client';
 import { generateAndRunTests, runExistingSuite } from '../src/test-generator';
-import { commitTests } from '../src/git-ops';
+import { commitTests, forkCommitSkip } from '../src/git-ops';
 import { postReport } from '../src/pr-reporter';
 import { runMigration, buildMigrationReportBody } from '../src/migrator';
+import { runBootstrap } from '../src/bootstrap-runner';
 import { runConvertedSpecs } from '../src/migration-verifier';
 import { uploadTraces } from '../src/trace-uploader';
 import { buildRequirements, readBaseRequirementsFile } from '../src/requirements';
@@ -53,6 +55,7 @@ const mockPRContext = {
   baseRef: 'main',
   headSha: 'head',
   branch: 'feature',
+  headRepo: 'owner/repo',
 };
 
 describe('index (run)', () => {
@@ -211,6 +214,51 @@ describe('index (run)', () => {
       // The heal needs the same client generate uses.
       (createLLMClient as jest.Mock).mock.results[0].value
     );
+  });
+
+  it.each([true, false])(
+    'says in the report that a fork got no commit (auto-commit %s)',
+    async (autoCommit) => {
+      (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, autoCommit });
+      (forkCommitSkip as jest.Mock).mockReturnValueOnce('not committed: fork');
+      await executeRun();
+      expect((postReport as jest.Mock).mock.calls[0][2].commitSkipped).toBe('not committed: fork');
+    }
+  );
+
+  it.each([true, false])(
+    'says in the migration report that a fork got no commit (auto-commit %s)',
+    async (autoCommit) => {
+      (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, mode: 'migrate', autoCommit });
+      (runMigration as jest.Mock).mockResolvedValue({
+        converted: 0,
+        needsReview: 1,
+        files: [{ status: 'needs-review', target: 'e2e/test.spec.ts' }],
+      });
+      (github.getOctokit as jest.Mock) = jest.fn().mockReturnValue({
+        rest: { issues: { createComment: jest.fn().mockResolvedValue({}) } },
+      });
+      (forkCommitSkip as jest.Mock).mockReturnValueOnce('not committed: fork');
+      await executeRun();
+      expect(buildMigrationReportBody).toHaveBeenCalledWith(
+        expect.objectContaining({ commitSkipped: 'not committed: fork' })
+      );
+    }
+  );
+
+  it.each([
+    ['a fork', { number: 1 }, 'not committed: fork', false],
+    ['the repository itself', { number: 1 }, undefined, true],
+    ['no pull request at all', undefined, 'not asked', true],
+  ])('bootstrap mode on %s', async (_name, pullRequest, skip, autoCommit) => {
+    (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, mode: 'bootstrap' });
+    (runBootstrap as jest.Mock).mockResolvedValue({ testsGenerated: 0, rejected: [] });
+    (github as { context: unknown }).context = { payload: { pull_request: pullRequest }, repo: {} };
+    (forkCommitSkip as jest.Mock).mockReturnValue(skip);
+    await executeRun();
+    (forkCommitSkip as jest.Mock).mockReset();
+    expect((runBootstrap as jest.Mock).mock.calls[0][0].autoCommit).toBe(autoCommit);
+    if (!autoCommit) expect(core.warning).toHaveBeenCalledWith(skip);
   });
 
   it('should handle errors gracefully', async () => {

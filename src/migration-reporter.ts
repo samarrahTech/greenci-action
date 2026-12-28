@@ -18,6 +18,9 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   body += `| Failed | ❌ ${report.failed} |\n`;
   body += `| Duration | ${duration}s |\n\n`;
 
+  if (report.commitSkipped) body += `⚠️ ${report.commitSkipped}\n\n`;
+  const fate = report.commitSkipped ? 'They were not committed' : 'They are committed as converted';
+
   // File details
   if (report.files.length > 0) {
     body += `### File Details\n\n`;
@@ -41,7 +44,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   const healed = withOutcome('healed');
   if (healed.length > 0) {
     body += `### 🔧 Converted Specs GreenCI Healed\n\n`;
-    body += `These failed their first run and the self-healer fixed them. The committed file is the healed version; review it against the Cypress original:\n\n`;
+    body += `These failed their first run and the self-healer fixed them. ${report.commitSkipped ? 'The healed versions were not committed' : 'The committed file is the healed version; review it against the Cypress original'}:\n\n`;
     for (const file of healed) body += `- \`${file.target}\` (${attemptsText(file.run)})\n`;
     body += '\n';
   }
@@ -49,7 +52,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   const bugs = withOutcome('app-bug');
   if (bugs.length > 0) {
     body += `### 🚨 Possible App Bugs\n\n`;
-    body += `These fail in a way the self-healer judged a likely bug in the app, not in the test, so it did not change them. They are committed as converted:\n\n`;
+    body += `These fail in a way the self-healer judged a likely bug in the app, not in the test, so it did not change them. ${fate}:\n\n`;
     for (const file of bugs) {
       body += `- \`${file.target}\`\n`;
       if (file.run?.reasoning) body += detailsBlock('Why', file.run.reasoning);
@@ -61,7 +64,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   const failing = withOutcome('failing');
   if (failing.length > 0) {
     body += `### ❌ Converted Specs That Still Fail\n\n`;
-    body += `These failed when run and were not healed. They are committed as converted; fix them before relying on them:\n\n`;
+    body += `These failed when run and were not healed. ${fate}; fix them before relying on them:\n\n`;
     for (const file of failing) {
       const tried = file.run?.attempts ? ` (${attemptsText(file.run)})` : '';
       body += `- \`${file.target}\`${tried}\n`;
@@ -73,7 +76,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   const notRun = withOutcome('not-run');
   if (notRun.length > 0) {
     body += `### ⏸️ Converted Specs Not Run\n\n`;
-    body += `Nothing answered at the app, so these were not checked or healed. They are committed as converted:\n\n`;
+    body += `Nothing answered at the app, so these were not checked or healed. ${fate}:\n\n`;
     for (const file of notRun) {
       body += `- \`${file.target}\`\n`;
       if (file.run?.error) body += detailsBlock('Error', file.run.error);

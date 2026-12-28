@@ -1,5 +1,6 @@
+import * as core from '@actions/core';
 import * as github from '@actions/github';
-import { commitTests } from '../src/git-ops';
+import { commitTests, forkCommitSkip } from '../src/git-ops';
 import { PRContext } from '../src/types';
 
 jest.mock('@actions/core');
@@ -38,6 +39,7 @@ const prContext: PRContext = {
   baseRef: 'main',
   headSha: 'head-sha',
   branch: 'feature-branch',
+  headRepo: 'test-owner/test-repo',
 };
 
 describe('commitTests', () => {
@@ -70,6 +72,23 @@ describe('commitTests', () => {
     expect(mockOctokit.rest.git.updateRef).toHaveBeenCalledWith(
       expect.objectContaining({ ref: 'heads/feature-branch', sha: 'new-commit-sha' })
     );
+  });
+
+  it.each([
+    ['a fork', 'someone/test-repo'],
+    ['a fork of the same owner', 'test-owner/other'],
+    ['a fork that was deleted', ''],
+  ])('commits nothing for a pull request from %s', async (_name, headRepo) => {
+    const fork = { ...prContext, branch: 'main', headRepo };
+    const result = await commitTests('mock-token', fork, ['/work/e2e/test.spec.ts'], '/work');
+    expect(result).toEqual([]);
+    expect(github.getOctokit).not.toHaveBeenCalled();
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('comes from a fork'));
+  });
+
+  it('knows its own repository in another letter case', () => {
+    expect(forkCommitSkip({ ...prContext, headRepo: 'Test-Owner/Test-Repo' })).toBeUndefined();
+    expect(forkCommitSkip({ ...prContext, owner: 'Test-Owner' })).toBeUndefined();
   });
 
   it('should skip files that do not exist', async () => {

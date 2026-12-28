@@ -5,6 +5,17 @@ import * as path from 'path';
 import { PRContext } from './types';
 import { gitBlobSha } from './dev-dependency';
 
+/**
+ * Set when the pull request's branch is in another repository. The API calls
+ * below name the base repository, so they would move the branch of the same
+ * name there instead, which can be its `main`.
+ */
+export function forkCommitSkip(prContext: PRContext): string | undefined {
+  const base = `${prContext.owner}/${prContext.repo}`;
+  if (prContext.headRepo.toLowerCase() === base.toLowerCase()) return undefined;
+  return 'The tests were not committed: this pull request comes from a fork, and GreenCI commits only to branches of this repository.';
+}
+
 export async function commitTests(
   token: string,
   prContext: PRContext,
@@ -13,6 +24,12 @@ export async function commitTests(
 ): Promise<string[]> {
   if (testFiles.length === 0) {
     core.info('No test files to commit');
+    return [];
+  }
+
+  const skip = forkCommitSkip(prContext);
+  if (skip) {
+    core.warning(skip);
     return [];
   }
 

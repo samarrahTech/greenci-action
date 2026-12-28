@@ -35190,6 +35190,7 @@ function getPRContext() {
         baseRef: pr.base.ref,
         headSha: pr.head.sha,
         branch: pr.head.ref,
+        headRepo: pr.head.repo?.full_name ?? '',
         title: pr.title,
         body: pr.body,
     };
@@ -35477,6 +35478,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.forkCommitSkip = forkCommitSkip;
 exports.commitTests = commitTests;
 exports.unchangedOnDefaultBranch = unchangedOnDefaultBranch;
 exports.createBootstrapPR = createBootstrapPR;
@@ -35485,9 +35487,25 @@ const github = __importStar(__nccwpck_require__(3228));
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
 const dev_dependency_1 = __nccwpck_require__(5679);
+/**
+ * Set when the pull request's branch is in another repository. The API calls
+ * below name the base repository, so they would move the branch of the same
+ * name there instead, which can be its `main`.
+ */
+function forkCommitSkip(prContext) {
+    const base = `${prContext.owner}/${prContext.repo}`;
+    if (prContext.headRepo.toLowerCase() === base.toLowerCase())
+        return undefined;
+    return 'The tests were not committed: this pull request comes from a fork, and GreenCI commits only to branches of this repository.';
+}
 async function commitTests(token, prContext, testFiles, workDir) {
     if (testFiles.length === 0) {
         core.info('No test files to commit');
+        return [];
+    }
+    const skip = forkCommitSkip(prContext);
+    if (skip) {
+        core.warning(skip);
         return [];
     }
     const octokit = github.getOctokit(token);
@@ -35748,6 +35766,13 @@ async function run() {
             const llmClient = (0, llm_client_1.createLLMClient)(config);
             const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
             const github = await Promise.resolve().then(() => __importStar(__nccwpck_require__(3228)));
+            if (github.context.payload.pull_request) {
+                const skip = (0, git_ops_1.forkCommitSkip)((0, diff_parser_1.getPRContext)());
+                if (skip) {
+                    core.warning(skip);
+                    config.autoCommit = false;
+                }
+            }
             const outcome = await (0, bootstrap_runner_1.runBootstrap)(config, llmClient, workDir, token, github.context.repo);
             core.setOutput('tests-generated', String(outcome.testsGenerated));
             core.setOutput('tests-passed', String(outcome.testsPassed));
@@ -35786,6 +35811,8 @@ async function run() {
                     .map((f) => `${workDir}/${f.target}`);
                 await (0, git_ops_1.commitTests)(token, prContext, convertedPaths, workDir);
             }
+            if (prContext)
+                report.commitSkipped = (0, git_ops_1.forkCommitSkip)(prContext);
             // Post migration report as PR comment
             if (token && prContext) {
                 const reportBody = (0, migrator_1.buildMigrationReportBody)(report);
@@ -35881,6 +35908,8 @@ async function run() {
             const committed = await (0, git_ops_1.commitTests)(token, prContext, passingFiles, workDir);
             report.committedFiles = committed;
         }
+        if (report.testsPassed > 0)
+            report.commitSkipped = (0, git_ops_1.forkCommitSkip)(prContext);
         // 6. Post PR comment
         if (token) {
             core.info('💬 Posting PR report...');
@@ -36276,6 +36305,9 @@ function buildMigrationReportBody(report) {
     body += `| Needs Review | ⚠️ ${report.needsReview} |\n`;
     body += `| Failed | ❌ ${report.failed} |\n`;
     body += `| Duration | ${duration}s |\n\n`;
+    if (report.commitSkipped)
+        body += `⚠️ ${report.commitSkipped}\n\n`;
+    const fate = report.commitSkipped ? 'They were not committed' : 'They are committed as converted';
     // File details
     if (report.files.length > 0) {
         body += `### File Details\n\n`;
@@ -36294,7 +36326,7 @@ function buildMigrationReportBody(report) {
     const healed = withOutcome('healed');
     if (healed.length > 0) {
         body += `### 🔧 Converted Specs GreenCI Healed\n\n`;
-        body += `These failed their first run and the self-healer fixed them. The committed file is the healed version; review it against the Cypress original:\n\n`;
+        body += `These failed their first run and the self-healer fixed them. ${report.commitSkipped ? 'The healed versions were not committed' : 'The committed file is the healed version; review it against the Cypress original'}:\n\n`;
         for (const file of healed)
             body += `- \`${file.target}\` (${attemptsText(file.run)})\n`;
         body += '\n';
@@ -36302,7 +36334,7 @@ function buildMigrationReportBody(report) {
     const bugs = withOutcome('app-bug');
     if (bugs.length > 0) {
         body += `### 🚨 Possible App Bugs\n\n`;
-        body += `These fail in a way the self-healer judged a likely bug in the app, not in the test, so it did not change them. They are committed as converted:\n\n`;
+        body += `These fail in a way the self-healer judged a likely bug in the app, not in the test, so it did not change them. ${fate}:\n\n`;
         for (const file of bugs) {
             body += `- \`${file.target}\`\n`;
             if (file.run?.reasoning)
@@ -36315,7 +36347,7 @@ function buildMigrationReportBody(report) {
     const failing = withOutcome('failing');
     if (failing.length > 0) {
         body += `### ❌ Converted Specs That Still Fail\n\n`;
-        body += `These failed when run and were not healed. They are committed as converted; fix them before relying on them:\n\n`;
+        body += `These failed when run and were not healed. ${fate}; fix them before relying on them:\n\n`;
         for (const file of failing) {
             const tried = file.run?.attempts ? ` (${attemptsText(file.run)})` : '';
             body += `- \`${file.target}\`${tried}\n`;
@@ -36327,7 +36359,7 @@ function buildMigrationReportBody(report) {
     const notRun = withOutcome('not-run');
     if (notRun.length > 0) {
         body += `### ⏸️ Converted Specs Not Run\n\n`;
-        body += `Nothing answered at the app, so these were not checked or healed. They are committed as converted:\n\n`;
+        body += `Nothing answered at the app, so these were not checked or healed. ${fate}:\n\n`;
         for (const file of notRun) {
             body += `- \`${file.target}\`\n`;
             if (file.run?.error)
@@ -37429,7 +37461,7 @@ function buildReportBody(report) {
             const detail = report.testDetails?.[test.filename];
             // Only a passing spec can reach the branch; a failing rewrite stays on
             // the runner and the file in the repo is untouched.
-            const replaced = test.passed && detail?.replacedExisting
+            const replaced = test.passed && detail?.replacedExisting && !report.commitSkipped
                 ? ' ♻️ **updated a spec file that was already in the repo**'
                 : '';
             body += `- ${icon} \`${test.filename}\` (${dur}s)${replaced}\n`;
@@ -37463,11 +37495,15 @@ function buildReportBody(report) {
             const reason = healedTest.verdict?.reasoning || healedTest.description;
             body += `- \`${healedTest.filename}\` — ${reason}\n`;
         }
-        body += `\nHealed tests are committed to this PR — review the diff like any other change.\n\n`;
+        body += report.commitSkipped
+            ? '\n'
+            : `\nHealed tests are committed to this PR — review the diff like any other change.\n\n`;
     }
     // Tautologies dropped before running — say so, or the count looks lower
     // than what the model proposed for no visible reason.
     body += (0, assertion_lint_1.renderRejectedSection)(report.rejectedTests);
+    if (report.commitSkipped)
+        body += `⚠️ ${report.commitSkipped}\n\n`;
     // Committed files
     if (report.committedFiles.length > 0) {
         body += `### 📝 Committed Files\n\n`;
