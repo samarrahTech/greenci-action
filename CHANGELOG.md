@@ -2,7 +2,7 @@
 
 Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x release. Each section below is also the text of its GitHub Release. Releases before 1.6.0 are on the [Releases page](https://github.com/samarrahTech/greenci-action/releases).
 
-## Unreleased
+## v1.8.0
 
 ### Added
 - **Product requirements on PR runs.** New input `requirements-file` (a path in your repo, for example `.greenci/requirements.md`) sends your business rules with every generate and self-heal request, so tests check what the product should do, and the healer can call a failure a likely app bug when the app breaks a stated rule. `journeys`, when set, is sent the same way on PR runs. New input `pr-description` (default `false`) adds the pull request title and description; whoever opens the PR writes that text, so the prompt labels it as unreviewed. Each source is its own labelled block. The requirements file is read as the base branch has it, so an edit to it in a pull request does not replace the reviewed rules: its copy is sent as a separate block labelled unreviewed (or, when both versions do not fit, a note that the file changes), and so are `journeys` when the pull request changes a workflow file; together they are capped at 8,000 characters, the file first, and the log says what was cut. Same prompt in hosted and BYO-LLM modes.
