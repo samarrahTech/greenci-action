@@ -2,7 +2,7 @@
 
 Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x release. Each section below is also the text of its GitHub Release. Releases before 1.6.0 are on the [Releases page](https://github.com/samarrahTech/greenci-action/releases).
 
-## Unreleased
+## v1.9.0
 
 ### Changed
 - **Migrate mode: `tests-passed` and `tests-failed` now count run results.** `tests-passed` is the number of specs that passed their run, first time or once healed (before, it was the number converted). `tests-failed` is the number that still fail or look like an app bug, plus the files that could not be converted (before, only the latter). A Playwright file that was already at a Cypress test's target path is run and counted too. A spec that was not run counts in neither. If your workflow gates on these outputs in migrate mode, check the new numbers. `tests-generated` is unchanged.
