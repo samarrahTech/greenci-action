@@ -8,6 +8,7 @@ Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x rele
 - **Migrate mode: `tests-passed` and `tests-failed` now count run results.** `tests-passed` is the number of specs that passed their run, first time or once healed (before, it was the number converted). `tests-failed` is the number that still fail or look like an app bug, plus the files that could not be converted (before, only the latter). A Playwright file that was already at a Cypress test's target path is run and counted too. A spec that was not run counts in neither. If your workflow gates on these outputs in migrate mode, check the new numbers. `tests-generated` is unchanged.
 - Migrate mode updates its PR comment on each run instead of posting a new one, and sets `report-url` to it.
 - Migrate mode leaves a leading `test-dir` folder out of a converted spec's path: with `cypress-dir: cypress` and `test-dir: e2e`, `cypress/e2e/login.cy.ts` becomes `e2e/login.spec.ts`, not `e2e/e2e/login.spec.ts`. Before, the spec at the longer path was committed but never run.
+- Migrate mode stops with an error, and changes nothing, when `test-dir` is `cypress-dir` or a folder in it. Before, a converted spec could replace its own Cypress test, and the next run converted the converted specs again. Set `test-dir` to a folder outside `cypress-dir`.
 - When the AI refinement of a Cypress test fails, for example because the API cannot be reached, the converted spec is listed for manual review and starts with a TODO comment that says so. Before, it was reported as refined.
 
 ### Fixed

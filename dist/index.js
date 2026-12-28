@@ -36895,6 +36895,7 @@ async function runMigration(config, llmClient, workDir, isOnBranch = async () =>
     const cypressDir = path.resolve(workDir, config.cypressDir);
     // Before the scan: the names of the files behind a link would be reported.
     (0, safe_paths_1.assertNoLinks)(workDir, cypressDir);
+    assertTargetsOutside(cypressDir, path.resolve(workDir, config.testDir), config);
     core.info(`📂 Scanning Cypress directory: ${cypressDir}`);
     const cypressFiles = (0, cypress_parser_1.scanCypressDirectory)(cypressDir);
     if (cypressFiles.length === 0) {
@@ -36951,6 +36952,17 @@ function countByStatus(files) {
         needsReview: count('needs-review'),
         failed: count('failed'),
     };
+}
+/**
+ * A target inside cypress-dir can be a Cypress test itself (*.spec.ts is a
+ * Cypress name too), and the next run would take each converted spec for one.
+ */
+function assertTargetsOutside(cypressDir, testRoot, config) {
+    const fromCypress = path.relative(cypressDir, testRoot);
+    if (fromCypress === '..' || fromCypress.startsWith(`..${path.sep}`))
+        return;
+    throw new Error(`Migrate mode cannot write to test-dir "${config.testDir}": it is cypress-dir "${config.cypressDir}" or a folder in it, ` +
+        'so Cypress tests and converted specs would be mixed up. Nothing was changed. Set test-dir to a folder outside cypress-dir.');
 }
 /** The Cypress file and its Playwright target, both from `workDir`: *.cy.ts becomes *.spec.ts. */
 function conversionPaths(filePath, cypressDir, testDir, workDir) {

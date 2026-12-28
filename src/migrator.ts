@@ -33,6 +33,7 @@ export async function runMigration(
 
   // Before the scan: the names of the files behind a link would be reported.
   assertNoLinks(workDir, cypressDir);
+  assertTargetsOutside(cypressDir, path.resolve(workDir, config.testDir), config);
 
   core.info(`📂 Scanning Cypress directory: ${cypressDir}`);
   const cypressFiles = scanCypressDirectory(cypressDir);
@@ -105,6 +106,19 @@ export function countByStatus(
     needsReview: count('needs-review'),
     failed: count('failed'),
   };
+}
+
+/**
+ * A target inside cypress-dir can be a Cypress test itself (*.spec.ts is a
+ * Cypress name too), and the next run would take each converted spec for one.
+ */
+function assertTargetsOutside(cypressDir: string, testRoot: string, config: ActionConfig): void {
+  const fromCypress = path.relative(cypressDir, testRoot);
+  if (fromCypress === '..' || fromCypress.startsWith(`..${path.sep}`)) return;
+  throw new Error(
+    `Migrate mode cannot write to test-dir "${config.testDir}": it is cypress-dir "${config.cypressDir}" or a folder in it, ` +
+      'so Cypress tests and converted specs would be mixed up. Nothing was changed. Set test-dir to a folder outside cypress-dir.'
+  );
 }
 
 /** The Cypress file and its Playwright target, both from `workDir`: *.cy.ts becomes *.spec.ts. */

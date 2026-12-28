@@ -231,6 +231,35 @@ describe('runMigration', () => {
       expect(real.existsSync(path.join(work, 'e2e/login.spec.ts'))).toBe(false);
     });
 
+    it.each([
+      ['e2e', 'e2e'],
+      ['e2e', './e2e/'],
+      ['cypress', 'cypress/e2e'],
+      ['.', 'e2e'],
+    ])(
+      'stops for cypress-dir %s with test-dir %s, and changes nothing',
+      async (cypressDir, testDir) => {
+        const own = path.join(work, 'e2e/own.spec.ts');
+        real.writeFileSync(own, 'cy.visit()');
+        const config = { ...mockConfig, cypressDir, testDir };
+        await expect(runMigration(config, mockLLMClient, work)).rejects.toThrow(
+          'Set test-dir to a folder outside cypress-dir'
+        );
+        expect(real.readFileSync(own, 'utf-8')).toBe('cy.visit()');
+        expect(mockLLMClient.migrateTest).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      ['e2e/cypress', 'e2e'],
+      ['e2e', 'e2e-playwright'],
+      ['e2e', '..e2e'],
+    ])('runs for cypress-dir %s with test-dir %s', async (cypressDir, testDir) => {
+      (cypressParser.scanCypressDirectory as jest.Mock).mockReturnValue([]);
+      const config = { ...mockConfig, cypressDir, testDir };
+      expect(await runMigration(config, mockLLMClient, work)).toMatchObject({ totalFiles: 0 });
+    });
+
     it('takes an empty LLM answer for a failed refinement', async () => {
       (mockLLMClient.migrateTest as jest.Mock).mockResolvedValue(' ');
       const { files } = await migrate();
