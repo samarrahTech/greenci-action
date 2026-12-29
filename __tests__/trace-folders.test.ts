@@ -35,6 +35,8 @@ interface Ran {
   attached?: string;
   name?: string;
   nested?: boolean;
+  /** Playwright deleted its output. */
+  gone?: boolean;
 }
 
 describe('traces of a run with several specs (GC-595)', () => {
@@ -60,9 +62,14 @@ describe('traces of a run with several specs (GC-595)', () => {
         fs.rmSync(path.join(work, dir), { recursive: true, force: true });
         const suites = tests.map((ran) => {
           const trace = put(dir, ran.folder ?? 'fails-chromium', ran.attached ?? 'trace.zip');
+          put(dir, ran.folder ?? 'fails-chromium', 'error-context.md');
+          if (ran.gone) fs.rmSync(trace);
           const file = ran.file ?? path.relative(SPEC_RESULTS_DIR, dir);
           const attachments = [
-            { name: ran.name ?? 'trace', path: fs.realpathSync(trace) },
+            {
+              name: ran.name ?? 'trace',
+              path: path.join(fs.realpathSync(path.dirname(trace)), path.basename(trace)),
+            },
             { name: 'log' },
           ];
           const status = ran.status ?? 'unexpected';
@@ -78,6 +85,12 @@ describe('traces of a run with several specs (GC-595)', () => {
         return tests.some(({ status }) => (status ?? 'unexpected') === 'unexpected') ? 1 : 0;
       }
     );
+  /** The result folders that are left after the run. */
+  const kept = () =>
+    fs
+      .readdirSync(path.join(work, SPEC_RESULTS_DIR), { recursive: true, encoding: 'utf8' })
+      .filter((name) => path.basename(name) === 'error-context.md')
+      .map((name) => path.dirname(name));
   const lastRun = () => (exec.exec as jest.Mock).mock.calls.at(-1);
 
   beforeEach(() => {
@@ -159,14 +172,22 @@ describe('traces of a run with several specs (GC-595)', () => {
       }
       await upload();
       expect(uploaded()).toEqual([path.join('a.spec.ts', 'own', 'trace.zip')]);
-      expect(fs.readdirSync(path.join(work, SPEC_RESULTS_DIR, 'a.spec.ts', 'sign-in'))).toEqual([]);
+      expect(kept()).toEqual([path.join('a.spec.ts', 'own')]);
       (global.fetch as jest.Mock).mockClear();
     }
-    expect(core.info).toHaveBeenCalledWith(expect.stringContaining('1 trace file(s) of a setup'));
+    expect(core.info).toHaveBeenCalledWith(expect.stringContaining('output of a sign-in file'));
     startSpecTraces(work, config);
     playwright({});
     await runTests([spec('auth-setup.spec.ts')], config, work);
     expect(specTraces()).toHaveLength(1);
+  });
+
+  it('leaves out a trace that Playwright has deleted again', async () => {
+    playwright({ gone: true }, { folder: 'b' });
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(specTraces()).toEqual([
+      path.join(work, SPEC_RESULTS_DIR, 'a.spec.ts', 'b', 'trace.zip'),
+    ]);
   });
 
   it('takes the numbered traces of an old Playwright', async () => {
@@ -185,10 +206,36 @@ describe('traces of a run with several specs (GC-595)', () => {
     expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('can hold a password'));
   });
 
-  it('never uploads a spec that is a setup file by its name', async () => {
-    playwright({});
-    await runTests([spec('login.setup.spec.ts')], config, work);
-    expect(specTraces()).toEqual([]);
+  it.each(['expected', 'unexpected'] as const)(
+    'neither uploads nor keeps the output of a setup file by its name (%s)',
+    async (status) => {
+      playwright({ status });
+      await runTests([spec('login.setup.spec.ts')], config, work);
+      expect(specTraces()).toEqual([]);
+      expect(fs.readdirSync(path.join(work, SPEC_RESULTS_DIR))).toEqual([]);
+    }
+  );
+
+  it('keeps every folder of the own tests next to those of a sign-in', async () => {
+    playwright(
+      { folder: 'failed' },
+      { folder: 'passed', status: 'expected', nested: true },
+      { file: 'auth.setup.ts', folder: 'sign-in' }
+    );
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(kept().sort()).toEqual([
+      path.join('a.spec.ts', 'failed'),
+      path.join('a.spec.ts', 'passed'),
+    ]);
+  });
+
+  it('keeps nothing of a run whose report is missing: a sign-in can be in it', async () => {
+    (exec.exec as jest.Mock).mockImplementation(async () => {
+      put(SPEC_RESULTS_DIR, 'a.spec.ts', 'sign-in', 'error-context.md');
+      return 1;
+    });
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(kept()).toEqual([]);
   });
 
   it.each([
