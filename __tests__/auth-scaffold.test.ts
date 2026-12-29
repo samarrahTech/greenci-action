@@ -9,6 +9,12 @@ import {
   hasTestCredentials,
 } from '../src/auth-scaffold';
 
+// /work does not exist here; links.test.ts covers this check on a real disk.
+jest.mock('../src/safe-paths', () => ({
+  ...jest.requireActual('../src/safe-paths'),
+  assertStaysInRepo: jest.fn(),
+}));
+
 jest.mock('fs', () => {
   const actual = jest.requireActual('fs');
   return { ...actual, existsSync: jest.fn(), mkdirSync: jest.fn(), writeFileSync: jest.fn() };

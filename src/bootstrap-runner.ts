@@ -8,6 +8,7 @@ import {
 import { ActionConfig, GeneratedTest, ILLMClient, SuspectedBug, TestResult } from './types';
 import { parseJourneys, fetchPages } from './bootstrap-context';
 import {
+  authSetupSource,
   needsAuthScaffold,
   writeAuthScaffold,
   loginPathFromJourneys,
@@ -36,7 +37,7 @@ import {
 } from './test-runner';
 import { healFailedTests } from './self-healer';
 import { emptyChangeContext } from './context-builder';
-import { createBootstrapPR, unchangedOnDefaultBranch } from './git-ops';
+import { createBootstrapPR, unchangedOnDefaultBranch, type FileToCommit } from './git-ops';
 import { resolveTestPath } from './safe-paths';
 import { rejectTautologies, renderRejectedSection, type RejectedTest } from './assertion-lint';
 
@@ -66,6 +67,7 @@ export async function runBootstrap(
     throw new Error(`The '${config.llmProvider}' provider does not support bootstrap mode.`);
   }
 
+  const relative = (absolute: string) => path.relative(workDir, absolute);
   const journeys = parseJourneys(config.journeys);
   core.info(`🧭 Bootstrapping suite for ${journeys.length} journey(s)`);
 
@@ -119,12 +121,12 @@ export async function runBootstrap(
   );
   // A spec that cannot fail would be committed as "passing" and read by the
   // customer as proof the suite is hollow. Drop it before it touches disk.
-  const { kept: generatedTests, rejected } = rejectTautologies(proposed);
+  const { kept: falsifiable, rejected } = rejectTautologies(proposed);
   for (const r of rejected) {
     core.warning(`🚫 Rejected ${r.filename}: ${r.reason}`);
   }
-  core.info(`Generated ${generatedTests.length} test file(s)`);
-  if (generatedTests.length === 0) {
+  core.info(`Generated ${falsifiable.length} test file(s)`);
+  if (falsifiable.length === 0) {
     if (rejected.length > 0) {
       // Nothing to open a PR with, so the log is the only place this can go.
       core.warning(
@@ -144,23 +146,43 @@ export async function runBootstrap(
 
   // Never rewrite a spec the customer already has (see ProtectExisting).
   const protect: ProtectExisting = { owned: new Set(), renamed: [] };
-  await writeTests(generatedTests, workDir, config.testDir, protect);
+  const written = new Set(await writeTests(falsifiable, workDir, config.testDir, protect));
+  const isWritten = (t: GeneratedTest) => {
+    try {
+      return written.has(resolveTestPath(workDir, config.testDir, t.filename).absolute);
+    } catch {
+      return false;
+    }
+  };
+  // One that was refused (writeTests says why) has no file to run or heal.
+  const generatedTests = falsifiable.filter(isWritten);
+  const refused = falsifiable
+    .filter((t) => !isWritten(t))
+    .map((t): TestResult => ({ filename: t.filename, passed: false, duration: 0 }));
 
   // Authenticated journeys: commit a ready-to-run login setup so the customer
   // only has to add two secrets (auth architecture option B).
-  const withAuth = needsAuthScaffold(generatedTests);
-  let authSetupPath: string | null = null;
-  let authSetupCreated = false;
+  let withAuth = needsAuthScaffold(generatedTests);
+  // Only a scaffold THIS run wrote is ours to commit; the customer's own
+  // auth.setup.ts is already in their tree.
+  let authSetup: FileToCommit | null = null;
   if (withAuth) {
     const loginPath = loginPathFromJourneys(journeys);
-    const scaffold = writeAuthScaffold(workDir, config.testDir, loginPath);
-    authSetupPath = scaffold.path;
-    authSetupCreated = scaffold.created;
-    core.info(
-      scaffold.created
-        ? `🔐 Authenticated journeys detected — wrote ${config.testDir}/${AUTH_SETUP_FILENAME} (login page: ${loginPath})`
-        : `🔐 Authenticated journeys detected — keeping your existing ${config.testDir}/${AUTH_SETUP_FILENAME} (not overwritten)`
-    );
+    try {
+      const scaffold = writeAuthScaffold(workDir, config.testDir, loginPath);
+      if (scaffold.created)
+        authSetup = { path: relative(scaffold.path), content: authSetupSource(loginPath) };
+      core.info(
+        scaffold.created
+          ? `🔐 Authenticated journeys detected — wrote ${config.testDir}/${AUTH_SETUP_FILENAME} (login page: ${loginPath})`
+          : `🔐 Authenticated journeys detected — keeping your existing ${config.testDir}/${AUTH_SETUP_FILENAME} (not overwritten)`
+      );
+    } catch (err) {
+      withAuth = false;
+      core.warning(
+        `The sign-in setup was not written: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
 
   if (!playwrightReady) installedPlaywright = await ensurePlaywright(workDir);
@@ -233,15 +255,17 @@ export async function runBootstrap(
 
   const allResults = [...initialResults.filter((r) => r.passed), ...healedResults];
   const passed = allResults.filter((r) => r.passed);
-  const failed = allResults.filter((r) => !r.passed);
+  const failed = [...allResults.filter((r) => !r.passed), ...refused];
 
   // Commit the verified-passing suite, plus the auth scaffold + config when
   // authenticated journeys exist (so "add 2 secrets and re-run" works).
   // Last gate before these paths become a commit: re-resolve rather than
   // trusting that the name still matches what writeTests validated.
-  const passingFiles = passed.flatMap((r) => {
+  const code = new Map([...generatedTests, ...healed].map((t) => [t.filename, t.code]));
+  const passingFiles = passed.flatMap((r): FileToCommit[] => {
     try {
-      return [resolveTestPath(workDir, config.testDir, r.filename).absolute];
+      const { absolute } = resolveTestPath(workDir, config.testDir, r.filename);
+      return [{ path: relative(absolute), content: code.get(r.filename) as string }];
     } catch (err) {
       core.warning(err instanceof Error ? err.message : String(err));
       return [];
@@ -249,10 +273,9 @@ export async function runBootstrap(
   });
   const commitFiles = [...passingFiles];
   if (withAuth && passingFiles.length > 0) {
-    // Only a scaffold THIS run wrote is ours to commit; the customer's own
-    // auth.setup.ts is already in their tree.
-    if (authSetupPath && authSetupCreated) commitFiles.push(authSetupPath);
-    if (createdConfig) commitFiles.push(path.join(workDir, 'playwright.config.ts'));
+    if (authSetup) commitFiles.push(authSetup);
+    if (configSource !== null)
+      commitFiles.push({ path: 'playwright.config.ts', content: configSource });
   }
 
   // The specs import @playwright/test. When this run had to install it, add
@@ -272,7 +295,12 @@ export async function runBootstrap(
       restoreFiles(dependency.files);
       dependency = { status: 'manual', files: [] };
     }
-    commitFiles.push(...dependency.files.map((f) => f.path));
+    commitFiles.push(
+      ...dependency.files.map((f) => ({
+        path: relative(f.path),
+        content: f.after.toString('utf-8'),
+      }))
+    );
   }
 
   let prUrl: string | null = null;
@@ -292,21 +320,14 @@ export async function runBootstrap(
       rejected,
       configSource: configSource ?? undefined,
     });
-    const result = await createBootstrapPR(
-      token,
-      repo.owner,
-      repo.repo,
-      commitFiles,
-      workDir,
-      body
-    );
+    const result = await createBootstrapPR(token, repo.owner, repo.repo, commitFiles, body);
     prUrl = result.prUrl;
   } else if (passingFiles.length === 0) {
     core.warning('No bootstrap tests passed — nothing committed. See the run log for failures.');
   }
 
   return {
-    testsGenerated: generatedTests.length,
+    testsGenerated: falsifiable.length,
     testsPassed: passed.length,
     testsFailed: failed.length,
     testsHealed: healed.length,
@@ -441,10 +462,10 @@ export function buildBootstrapPRBody(
   if (needsCreds.length > 0) {
     body += '### 🔐 ' + needsCreds.length + ' journey(s) need login credentials\n';
     body += needsCreds.map((a) => `- \`${a.filename}\``).join('\n') + '\n\n';
-    body +=
-      'A ready-made login setup (`' +
-      setup.testDir +
-      '/auth.setup.ts`) is included in this PR. To activate these tests:\n\n';
+    const file = `\`${setup.testDir}/auth.setup.ts\``;
+    body += setup.withAuth
+      ? `A ready-made login setup (${file}) is included in this PR. To activate these tests:\n\n`
+      : `GreenCI could not write the login setup: ${file} is a link it does not follow (see the workflow log). Remove the link, then activate these tests:\n\n`;
     body += '1. Create a **dedicated test user** in your app (never a real account)\n';
     body +=
       '2. Add two repository secrets (Settings → Secrets and variables → Actions): `TEST_USER_EMAIL` and `TEST_USER_PASSWORD`\n';

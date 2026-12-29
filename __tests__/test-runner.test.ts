@@ -20,6 +20,13 @@ const mockWriteFileSync = jest.fn();
 const mockUnlinkSync = jest.fn();
 const mockReadFileSync = jest.fn();
 const mockRenameSync = jest.fn();
+// /work does not exist here; links.test.ts covers these checks on a real disk.
+jest.mock('../src/safe-paths', () => ({
+  ...jest.requireActual('../src/safe-paths'),
+  assertStaysInRepo: jest.fn(),
+  prepareTestFile: jest.fn(),
+}));
+
 jest.mock('fs', () => {
   const actual = jest.requireActual('fs');
   return {
@@ -70,12 +77,6 @@ describe('writeTests', () => {
       testFile.code,
       'utf-8'
     );
-  });
-
-  it('should create directories if missing', async () => {
-    mockExistsSync.mockReturnValue(false);
-    await writeTests([testFile], '/work', 'e2e');
-    expect(mockMkdirSync).toHaveBeenCalledWith(expect.any(String), { recursive: true });
   });
 
   it('should handle multiple files', async () => {

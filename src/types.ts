@@ -181,6 +181,8 @@ export interface RunReport {
   generationError?: string;
   /** Per spec filename (as in `tests`): its test titles and whether it replaced a committed file. */
   testDetails?: Record<string, TestDetail>;
+  /** Per spec filename (as in `tests`): its code as generated, or as healed once a heal passed. A passing spec is committed from here. */
+  specCode?: Record<string, string>;
   /** Set when existing-suite is 'run': the committed specs this run did not write. */
   existingSuite?: ExistingSuiteReport;
   /** The PR changed no file GreenCI writes tests for, so none were generated. */

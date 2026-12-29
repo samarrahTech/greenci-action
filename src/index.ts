@@ -215,14 +215,19 @@ async function run(): Promise<void> {
         .flatMap((t) => {
           // Last gate before commit — see safe-paths.ts.
           try {
-            return [resolveTestPath(workDir, testDir, t.filename).absolute];
+            const { absolute } = resolveTestPath(workDir, testDir, t.filename);
+            const content = report.specCode?.[t.filename];
+            if (content === undefined) throw new Error(`No code to commit for ${t.filename}`);
+            return [{ path: path.relative(workDir, absolute), content }];
           } catch (err) {
             core.warning(err instanceof Error ? err.message : String(err));
             return [];
           }
         });
-      core.info(`Attempting to commit ${passingFiles.length} file(s): ${passingFiles.join(', ')}`);
-      const committed = await commitTests(token, prContext, passingFiles, workDir);
+      core.info(
+        `Attempting to commit ${passingFiles.length} file(s): ${passingFiles.map((f) => f.path).join(', ')}`
+      );
+      const committed = await commitTests(token, prContext, passingFiles);
       report.committedFiles = committed;
     }
     if (report.testsPassed > 0) report.commitSkipped = forkCommitSkip(prContext);

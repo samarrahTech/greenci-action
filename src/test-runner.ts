@@ -3,7 +3,13 @@ import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ActionConfig, GeneratedTest, TestResult } from './types';
-import { resolveTestPath, assertSafeToWrite, isInsideRoot, ALLOWED_SUFFIX } from './safe-paths';
+import {
+  resolveTestPath,
+  assertStaysInRepo,
+  isInsideRoot,
+  prepareTestFile,
+  ALLOWED_SUFFIX,
+} from './safe-paths';
 import type { RenamedTest } from './existing-tests';
 import { buildTestEnv } from './test-env';
 import { cut } from './text';
@@ -250,7 +256,8 @@ export function ensureBaseUrlOverride(workDir: string, config: ActionConfig): st
  * Without a Playwright config, relative page.goto('/...') calls fail because
  * there is no baseURL. If the repo has no config, write a minimal one so the
  * generated tests run. Returns the source it wrote (callers show it to the
- * customer or commit it), or null when the repo already had a config.
+ * customer or commit it), or null when the repo already had a config or a link
+ * would take the file out of the repository.
  *
  * `devServer`: pass `detectDevServer(workDir)` when the file is for the
  * customer (bootstrap); `undefined` for a run-only config nobody will see.
@@ -265,7 +272,17 @@ export function ensurePlaywrightConfig(
   if (findPlaywrightConfig(workDir)) return null;
 
   const config = playwrightConfigSource({ baseUrl, testDir, withAuthSetup, devServer });
-  fs.writeFileSync(path.join(workDir, 'playwright.config.ts'), config, 'utf-8');
+  const file = path.join(workDir, 'playwright.config.ts');
+  try {
+    assertStaysInRepo(workDir, file);
+  } catch (err) {
+    core.warning(
+      `No Playwright config was written: ${err instanceof Error ? err.message : String(err)}. ` +
+        `Tests run without ${baseUrl} as their base URL`
+    );
+    return null;
+  }
+  fs.writeFileSync(file, config, 'utf-8');
   core.info(
     `⚙️ No Playwright config found — wrote a minimal playwright.config.ts (baseURL: ${baseUrl}` +
       (devServer
@@ -554,6 +571,10 @@ export async function writeTests(
   protect?: ProtectExisting
 ): Promise<string[]> {
   const writtenFiles: string[] = [];
+  // resolveTestPath strips one leading test-dir. For a file in a folder of the
+  // same name inside it, keep the first one, or the name leads to another file.
+  const named = (relative: string) =>
+    relative.startsWith(`${testDir}/`) ? `${testDir}/${relative}` : relative;
 
   for (const test of tests) {
     if (protect) {
@@ -570,7 +591,7 @@ export async function writeTests(
           `✋ ${resolved.relative} already exists in this repo — writing the generated test as ${to} instead of overwriting it`
         );
         protect.renamed.push({ from: resolved.relative, to });
-        test.filename = to;
+        test.filename = named(to);
       }
     }
 
@@ -587,18 +608,13 @@ export async function writeTests(
     }
     // Write the normalised name back so every downstream consumer (runTests,
     // the commit step, PR reporting) works from the value we validated.
-    test.filename = resolved.relative;
+    test.filename = named(resolved.relative);
     const filePath = resolved.absolute;
-    const dir = path.dirname(filePath);
 
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-
-    // Filesystem-level containment, after mkdir so the parent chain is real.
+    // Filesystem-level containment.
     // See safe-paths.ts: the lexical check alone is symlink-blind.
     try {
-      assertSafeToWrite(path.resolve(workDir, testDir), filePath);
+      prepareTestFile(workDir, testDir, filePath);
     } catch (err) {
       core.warning(err instanceof Error ? err.message : String(err));
       continue;

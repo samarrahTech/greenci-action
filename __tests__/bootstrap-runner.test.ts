@@ -1,5 +1,4 @@
 import * as core from '@actions/core';
-import * as path from 'path';
 import { buildBootstrapPRBody, runBootstrap } from '../src/bootstrap-runner';
 import * as testRunner from '../src/test-runner';
 import * as gitOps from '../src/git-ops';
@@ -70,6 +69,20 @@ describe('buildBootstrapPRBody — what the PR claims', () => {
     const body = buildBootstrapPRBody(['Add a note', 'Pay'], [pass], [fail], [], [], setup);
     expect(body).toContain('A journey whose spec failed is not covered yet');
     expect(body).toContain('- `billing.spec.ts`');
+  });
+
+  it.each([
+    [true, 'is included in this PR'],
+    [false, 'GreenCI could not write the login setup: `e2e/auth.setup.ts` is a link'],
+  ])('says whether the login setup is in the PR (%s)', (withAuth, text) => {
+    const authBlocked = [{ filename: fail.filename, kind: 'missing-session' as const }];
+    const body = buildBootstrapPRBody(['Pay'], [pass], [fail], [], [], {
+      ...setup,
+      withAuth,
+      authBlocked,
+    });
+    expect(body).toContain(text);
+    expect(body.includes('is included in this PR')).toBe(withAuth);
   });
 
   it('does not promise that later PRs maintain the suite', () => {
@@ -225,6 +238,72 @@ describe('runBootstrap — auth scaffold + config commit', () => {
     });
   });
 
+  /** What the PR carries: content by path. */
+  const committed = (): Record<string, string> =>
+    Object.fromEntries(
+      (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][3].map(
+        (f: { path: string; content: string }) => [f.path, f.content]
+      )
+    );
+
+  it('commits a healed spec as it was healed', async () => {
+    (authScaffold.writeAuthScaffold as jest.Mock).mockReturnValue({ path: '', created: false });
+    (testRunner.ensurePlaywrightConfig as jest.Mock).mockReturnValue(null);
+    const result = { filename: 'expenses.spec.ts', passed: false, duration: 1 };
+    (testRunner.runTests as jest.Mock).mockResolvedValue([result]);
+    (healer.healFailedTests as jest.Mock).mockResolvedValue({
+      healed: [{ ...authedSpec, code: '// healed' }],
+      results: [{ ...result, passed: true }],
+      suspectedBugs: [],
+      authBlocked: [],
+    });
+    await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
+    expect(committed()).toEqual({ 'e2e/expenses.spec.ts': '// healed' });
+  });
+
+  it('neither runs nor heals a spec that was not written', async () => {
+    (testRunner.writeTests as jest.Mock).mockResolvedValue([]);
+    (testRunner.runTests as jest.Mock).mockResolvedValue([]);
+    const outcome = await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
+    expect(testRunner.runTests).toHaveBeenCalledWith([], config, '/work', undefined);
+    expect(authScaffold.writeAuthScaffold).not.toHaveBeenCalled();
+    expect(healer.healFailedTests).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ testsGenerated: 1, testsPassed: 0, testsFailed: 1 });
+  });
+
+  it('lists a spec that was not written as failing in the PR', async () => {
+    (authScaffold.writeAuthScaffold as jest.Mock).mockReturnValue({ path: '', created: false });
+    (testRunner.ensurePlaywrightConfig as jest.Mock).mockReturnValue(null);
+    (llm.bootstrapTests as jest.Mock).mockResolvedValueOnce([
+      authedSpec,
+      { ...authedSpec, filename: 'pay.spec.ts' },
+    ]);
+    await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
+    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][4];
+    expect(body).toContain('### Failing tests (see the workflow log)\n- `pay.spec.ts`');
+    expect(Object.keys(committed())).toEqual(['e2e/expenses.spec.ts']);
+  });
+
+  it('goes on without the sign-in setup when it could not be written', async () => {
+    (authScaffold.writeAuthScaffold as jest.Mock).mockImplementationOnce(() => {
+      throw new Error('e2e/auth.setup.ts leads outside the repository');
+    });
+    (testRunner.ensurePlaywrightConfig as jest.Mock).mockReturnValue('// config');
+    await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
+    expect(core.warning).toHaveBeenCalledWith(
+      expect.stringContaining('e2e/auth.setup.ts leads outside the repository')
+    );
+    expect(testRunner.ensurePlaywrightConfig).toHaveBeenCalledWith(
+      '/work',
+      config.baseUrl,
+      'e2e',
+      false,
+      undefined
+    );
+    expect(testRunner.ensureAuthSession).not.toHaveBeenCalled();
+    expect(Object.keys(committed())).toEqual(['e2e/expenses.spec.ts']);
+  });
+
   // Pages are rendered in a browser, so Playwright must be there first.
   it('installs Playwright before capturing pages, and captures from the repo', async () => {
     const order: string[] = [];
@@ -298,7 +377,7 @@ describe('runBootstrap — auth scaffold + config commit', () => {
       stopped: false,
     });
     expect(outcome.testsGenerated).toBe(1);
-    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][5];
+    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][4];
     expect(body).toContain('Discarded: tests that could not fail');
     expect(body).toContain('`journey-4.spec.ts` — every assertion is unfalsifiable');
   });
@@ -342,9 +421,9 @@ describe('runBootstrap — auth scaffold + config commit', () => {
     });
     (testRunner.ensurePlaywrightConfig as jest.Mock).mockReturnValue('// generated config');
     await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
-    const files: string[] = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][3];
-    expect(files).toContain(path.join('/work', 'playwright.config.ts'));
-    expect(files).not.toContain('/work/e2e/auth.setup.ts');
+    const files = committed();
+    expect(files['playwright.config.ts']).toBe('// generated config');
+    expect(Object.keys(files)).toEqual(['e2e/expenses.spec.ts', 'playwright.config.ts']);
   });
 
   // GC-078: the specs import @playwright/test; a repo that never had it must
@@ -352,8 +431,12 @@ describe('runBootstrap — auth scaffold + config commit', () => {
   const saved = {
     status: 'saved',
     files: [
-      { path: '/work/package.json', before: Buffer.from('{}') },
-      { path: '/work/package-lock.json', before: Buffer.from('lock') },
+      { path: '/work/package.json', before: Buffer.from('{}'), after: Buffer.from('{"new":1}') },
+      {
+        path: '/work/package-lock.json',
+        before: Buffer.from('lock'),
+        after: Buffer.from('new lock'),
+      },
     ],
   };
 
@@ -362,10 +445,14 @@ describe('runBootstrap — auth scaffold + config commit', () => {
     (devDependency.savePlaywrightDevDependency as jest.Mock).mockResolvedValue(saved);
     (gitOps.unchangedOnDefaultBranch as jest.Mock).mockResolvedValue(true);
     await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
-    const [, , , files, , body] = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0];
-    expect(files).toEqual(
-      expect.arrayContaining(['/work/package.json', '/work/package-lock.json'])
-    );
+    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][4];
+    const files = committed();
+    expect(files).toEqual({
+      'e2e/expenses.spec.ts': authedSpec.code,
+      'package.json': '{"new":1}',
+      'package-lock.json': 'new lock',
+      'playwright.config.ts': '// generated config',
+    });
     expect(body).toContain(
       'This PR adds `@playwright/test` to `devDependencies` (`package.json`, `package-lock.json`)'
     );
@@ -379,9 +466,9 @@ describe('runBootstrap — auth scaffold + config commit', () => {
     (devDependency.savePlaywrightDevDependency as jest.Mock).mockResolvedValue(saved);
     (gitOps.unchangedOnDefaultBranch as jest.Mock).mockResolvedValue(false);
     await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
-    const [, , , files, , body] = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0];
-    expect(files).not.toContain('/work/package.json');
-    expect(files).not.toContain('/work/package-lock.json');
+    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][4];
+    const files = committed();
+    expect(Object.keys(files)).toEqual(['e2e/expenses.spec.ts', 'playwright.config.ts']);
     expect(body).toContain('npm install -D @playwright/test');
     expect(core.warning).toHaveBeenCalledWith(
       expect.stringContaining('not what the default branch holds')
@@ -396,7 +483,7 @@ describe('runBootstrap — auth scaffold + config commit', () => {
       files: [],
     });
     await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
-    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][5];
+    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][4];
     expect(body).toContain('npm install -D @playwright/test');
   });
 
@@ -407,7 +494,7 @@ describe('runBootstrap — auth scaffold + config commit', () => {
       files: [],
     });
     await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
-    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][5];
+    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][4];
     expect(body).not.toContain('npm install -D @playwright/test');
     expect(body).not.toContain("didn't have Playwright");
     expect(body).toContain('npx playwright install chromium');
@@ -426,9 +513,11 @@ describe('runBootstrap — auth scaffold + config commit', () => {
     });
     (testRunner.ensurePlaywrightConfig as jest.Mock).mockReturnValue(null);
     await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
-    const files: string[] = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][3];
-    expect(files).toContain('/work/e2e/auth.setup.ts');
-    expect(files).not.toContain(path.join('/work', 'playwright.config.ts'));
+    const files = committed();
+    expect(files).toEqual({
+      'e2e/expenses.spec.ts': authedSpec.code,
+      'e2e/auth.setup.ts': authScaffold.authSetupSource('/login'),
+    });
   });
 
   it('signs in once before running the suite when a generated spec needs a session', async () => {
@@ -531,7 +620,7 @@ describe('runBootstrap — auth scaffold + config commit', () => {
     expect(protect).toEqual(
       expect.objectContaining({ owned: expect.any(Set), renamed: expect.any(Array) })
     );
-    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][5];
+    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][4];
     expect(body).toContain('Kept your existing tests');
     expect(body).toContain('`expenses.spec.ts` (yours) → `expenses-bootstrap.spec.ts` (generated)');
   });
