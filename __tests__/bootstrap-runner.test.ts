@@ -114,6 +114,13 @@ describe('buildBootstrapPRBody — what the PR claims', () => {
     }
   );
 
+  it('keeps the names of a renamed spec inert', () => {
+    const renamed = [{ from: 'a`b.spec.ts', to: 'c`d.spec.ts' }];
+    const passed = [{ ...pass, filename: 'c`d.spec.ts' }];
+    const body = buildBootstrapPRBody(['Pay'], passed, [], [], [], { ...setup, renamed });
+    expect(body).toContain('- ``a`b.spec.ts`` (yours) → ``c`d.spec.ts`` (generated)\n');
+  });
+
   it('does not promise that later PRs maintain the suite', () => {
     const body = buildBootstrapPRBody(['Add a note'], [pass], [], [], [], setup);
     expect(body).not.toMatch(/keep this suite up to date/);
