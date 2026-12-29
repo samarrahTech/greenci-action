@@ -71,6 +71,20 @@ describe('buildBootstrapPRBody — what the PR claims', () => {
     expect(body).toContain('- `billing.spec.ts`');
   });
 
+  it.each([
+    [true, 'is included in this PR'],
+    [false, 'GreenCI could not write the login setup: `e2e/auth.setup.ts` is a link'],
+  ])('says whether the login setup is in the PR (%s)', (withAuth, text) => {
+    const authBlocked = [{ filename: fail.filename, kind: 'missing-session' as const }];
+    const body = buildBootstrapPRBody(['Pay'], [pass], [fail], [], [], {
+      ...setup,
+      withAuth,
+      authBlocked,
+    });
+    expect(body).toContain(text);
+    expect(body.includes('is included in this PR')).toBe(withAuth);
+  });
+
   it('does not promise that later PRs maintain the suite', () => {
     const body = buildBootstrapPRBody(['Add a note'], [pass], [], [], [], setup);
     expect(body).not.toMatch(/keep this suite up to date/);
@@ -254,7 +268,20 @@ describe('runBootstrap — auth scaffold + config commit', () => {
     expect(testRunner.runTests).toHaveBeenCalledWith([], config, '/work', undefined);
     expect(authScaffold.writeAuthScaffold).not.toHaveBeenCalled();
     expect(healer.healFailedTests).not.toHaveBeenCalled();
-    expect(outcome.testsGenerated).toBe(0);
+    expect(outcome).toMatchObject({ testsGenerated: 1, testsPassed: 0, testsFailed: 1 });
+  });
+
+  it('lists a spec that was not written as failing in the PR', async () => {
+    (authScaffold.writeAuthScaffold as jest.Mock).mockReturnValue({ path: '', created: false });
+    (testRunner.ensurePlaywrightConfig as jest.Mock).mockReturnValue(null);
+    (llm.bootstrapTests as jest.Mock).mockResolvedValueOnce([
+      authedSpec,
+      { ...authedSpec, filename: 'pay.spec.ts' },
+    ]);
+    await runBootstrap(config, llm, '/work', 'tok', { owner: 'o', repo: 'r' });
+    const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][4];
+    expect(body).toContain('### Failing tests (see the workflow log)\n- `pay.spec.ts`');
+    expect(Object.keys(committed())).toEqual(['e2e/expenses.spec.ts']);
   });
 
   it('goes on without the sign-in setup when it could not be written', async () => {

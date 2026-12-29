@@ -34000,15 +34000,19 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
     // Never rewrite a spec the customer already has (see ProtectExisting).
     const protect = { owned: new Set(), renamed: [] };
     const written = new Set(await (0, test_runner_1.writeTests)(falsifiable, workDir, config.testDir, protect));
-    // One that was refused (writeTests says why) has no file to run or heal.
-    const generatedTests = falsifiable.filter((t) => {
+    const isWritten = (t) => {
         try {
             return written.has((0, safe_paths_1.resolveTestPath)(workDir, config.testDir, t.filename).absolute);
         }
         catch {
             return false;
         }
-    });
+    };
+    // One that was refused (writeTests says why) has no file to run or heal.
+    const generatedTests = falsifiable.filter(isWritten);
+    const refused = falsifiable
+        .filter((t) => !isWritten(t))
+        .map((t) => ({ filename: t.filename, passed: false, duration: 0 }));
     // Authenticated journeys: commit a ready-to-run login setup so the customer
     // only has to add two secrets (auth architecture option B).
     let withAuth = (0, auth_scaffold_1.needsAuthScaffold)(generatedTests);
@@ -34076,7 +34080,7 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
     }
     const allResults = [...initialResults.filter((r) => r.passed), ...healedResults];
     const passed = allResults.filter((r) => r.passed);
-    const failed = allResults.filter((r) => !r.passed);
+    const failed = [...allResults.filter((r) => !r.passed), ...refused];
     // Commit the verified-passing suite, plus the auth scaffold + config when
     // authenticated journeys exist (so "add 2 secrets and re-run" works).
     // Last gate before these paths become a commit: re-resolve rather than
@@ -34141,7 +34145,7 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
         core.warning('No bootstrap tests passed — nothing committed. See the run log for failures.');
     }
     return {
-        testsGenerated: generatedTests.length,
+        testsGenerated: falsifiable.length,
         testsPassed: passed.length,
         testsFailed: failed.length,
         testsHealed: healed.length,
@@ -34244,10 +34248,10 @@ function buildBootstrapPRBody(journeys, passed, failed, healed, suspectedBugs, s
     if (needsCreds.length > 0) {
         body += '### 🔐 ' + needsCreds.length + ' journey(s) need login credentials\n';
         body += needsCreds.map((a) => `- \`${a.filename}\``).join('\n') + '\n\n';
-        body +=
-            'A ready-made login setup (`' +
-                setup.testDir +
-                '/auth.setup.ts`) is included in this PR. To activate these tests:\n\n';
+        const file = `\`${setup.testDir}/auth.setup.ts\``;
+        body += setup.withAuth
+            ? `A ready-made login setup (${file}) is included in this PR. To activate these tests:\n\n`
+            : `GreenCI could not write the login setup: ${file} is a link it does not follow (see the workflow log). Remove the link, then activate these tests:\n\n`;
         body += '1. Create a **dedicated test user** in your app (never a real account)\n';
         body +=
             '2. Add two repository secrets (Settings → Secrets and variables → Actions): `TEST_USER_EMAIL` and `TEST_USER_PASSWORD`\n';
@@ -39037,6 +39041,7 @@ exports.resolveTestPath = resolveTestPath;
 exports.assertSafeToWrite = assertSafeToWrite;
 exports.assertNoLinks = assertNoLinks;
 exports.assertStaysInRepo = assertStaysInRepo;
+exports.prepareTestFile = prepareTestFile;
 exports.isInsideRoot = isInsideRoot;
 exports.realPathOrSelf = realPathOrSelf;
 exports.isSafeTestPath = isSafeTestPath;
@@ -39190,6 +39195,17 @@ function assertStaysInRepo(workDir, p) {
     }
     if (parts.includes('.git'))
         throw new Error(`${name} leads into .git`);
+}
+/**
+ * Creates the folder of a test file. Throws, and creates nothing outside, when
+ * the folder leaves the repository or the file may not be written. The first
+ * check comes before mkdir, which follows links; the second needs the folder.
+ */
+function prepareTestFile(workDir, testDir, absolute) {
+    const dir = path.dirname(absolute);
+    assertStaysInRepo(workDir, dir);
+    fs.mkdirSync(dir, { recursive: true });
+    assertSafeToWrite(path.resolve(workDir, testDir), absolute);
 }
 /** True when p, with every symlink resolved, is root or lies under it. */
 function isInsideRoot(root, p) {
@@ -39580,7 +39596,7 @@ function extractTestTitles(code) {
     }
     return { titles: all.slice(0, MAX_TITLES), moreTitles: Math.max(0, all.length - MAX_TITLES) };
 }
-/** A later test wins, as it does on disk. */
+/** Of two tests with one filename the later wins, as it does on disk. */
 const codeByFilename = (tests) => Object.fromEntries(tests.map((t) => [t.filename, t.code]));
 /**
  * Titles of the version on disk: after a heal that is the healed spec, and
@@ -40313,6 +40329,9 @@ function bootstrapName(relative, taken) {
 }
 async function writeTests(tests, workDir, testDir = 'e2e', protect) {
     const writtenFiles = [];
+    // resolveTestPath strips one leading test-dir. For a file in a folder of the
+    // same name inside it, keep the first one, or the name leads to another file.
+    const named = (relative) => relative.startsWith(`${testDir}/`) ? `${testDir}/${relative}` : relative;
     for (const test of tests) {
         if (protect) {
             let resolved;
@@ -40327,7 +40346,7 @@ async function writeTests(tests, workDir, testDir = 'e2e', protect) {
                 const to = bootstrapName(resolved.relative, (c) => fs.existsSync(path.join(root, c)));
                 core.warning(`✋ ${resolved.relative} already exists in this repo — writing the generated test as ${to} instead of overwriting it`);
                 protect.renamed.push({ from: resolved.relative, to });
-                test.filename = to;
+                test.filename = named(to);
             }
         }
         // The filename is model output and the model reads the PR diff, so it is
@@ -40344,16 +40363,12 @@ async function writeTests(tests, workDir, testDir = 'e2e', protect) {
         }
         // Write the normalised name back so every downstream consumer (runTests,
         // the commit step, PR reporting) works from the value we validated.
-        test.filename = resolved.relative;
+        test.filename = named(resolved.relative);
         const filePath = resolved.absolute;
-        const dir = path.dirname(filePath);
-        // Filesystem-level containment: before mkdir, which follows links too, and
-        // after it, when the parent chain is real.
+        // Filesystem-level containment.
         // See safe-paths.ts: the lexical check alone is symlink-blind.
         try {
-            (0, safe_paths_1.assertStaysInRepo)(workDir, dir);
-            fs.mkdirSync(dir, { recursive: true });
-            (0, safe_paths_1.assertSafeToWrite)(path.resolve(workDir, testDir), filePath);
+            (0, safe_paths_1.prepareTestFile)(workDir, testDir, filePath);
         }
         catch (err) {
             core.warning(err instanceof Error ? err.message : String(err));

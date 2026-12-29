@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as core from '@actions/core';
 import { writeAuthScaffold } from '../src/auth-scaffold';
 import { writeBaseUrlOverride } from '../src/playwright-config';
-import { assertStaysInRepo } from '../src/safe-paths';
+import { assertStaysInRepo, resolveTestPath } from '../src/safe-paths';
 import { ensurePlaywrightConfig, writeTests } from '../src/test-runner';
 
 jest.mock('@actions/core');
@@ -56,6 +56,19 @@ describe('writing in a repository with links', () => {
     expect(ensurePlaywrightConfig(alias, 'http://x', 'e2e')).not.toBeNull();
     expect(fs.existsSync(at('e2e/new/a.spec.ts'))).toBe(true);
   });
+
+  it.each([undefined, { owned: new Set<string>(), renamed: [] }])(
+    'keeps the name of a spec in a folder called like the test folder (%#)',
+    async (protect) => {
+      fs.mkdirSync(at('e2e/e2e'), { recursive: true });
+      if (protect) fs.writeFileSync(at('e2e/e2e/a.spec.ts'), '// yours');
+      const [test] = spec();
+      test.filename = 'e2e/e2e/a.spec.ts';
+      const [written] = await writeTests([test], repo, 'e2e', protect);
+      expect(written).toBe(at('e2e/e2e', protect ? 'a-bootstrap.spec.ts' : 'a.spec.ts'));
+      expect(resolveTestPath(repo, 'e2e', test.filename).absolute).toBe(written);
+    }
+  );
 
   it('writes no config through a link, and says so', () => {
     link(path.join(outside, 'created.ts'), 'playwright.config.ts');

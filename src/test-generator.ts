@@ -71,7 +71,7 @@ export function extractTestTitles(code: string): Omit<TestDetail, 'replacedExist
   return { titles: all.slice(0, MAX_TITLES), moreTitles: Math.max(0, all.length - MAX_TITLES) };
 }
 
-/** A later test wins, as it does on disk. */
+/** Of two tests with one filename the later wins, as it does on disk. */
 const codeByFilename = (tests: GeneratedTest[]): Record<string, string> =>
   Object.fromEntries(tests.map((t) => [t.filename, t.code]));
 

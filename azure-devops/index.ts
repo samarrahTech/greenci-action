@@ -18,7 +18,7 @@ import {
   writeBaseUrlOverride,
   removeBaseUrlOverride,
 } from '../src/playwright-config';
-import { resolveTestPath, assertSafeToWrite, assertStaysInRepo } from '../src/safe-paths';
+import { resolveTestPath, prepareTestFile } from '../src/safe-paths';
 import { removePersistedCredentials } from '../src/git-credentials';
 import { commitDestination, pushFilesViaApi } from '../src/azure-commit';
 
@@ -511,13 +511,11 @@ function writeTests(tests: GeneratedTest[], config: TaskConfig, workDir: string)
     let absolute: string;
     try {
       absolute = resolveTestPath(workDir, config.testDir, test.filename).absolute;
-      assertStaysInRepo(workDir, path.dirname(absolute));
-      assertSafeToWrite(path.resolve(workDir, config.testDir), absolute);
+      prepareTestFile(workDir, config.testDir, absolute);
     } catch (err) {
       tl.warning(`Skipped ${test.filename}: ${err instanceof Error ? err.message : String(err)}`);
       continue;
     }
-    fs.mkdirSync(path.dirname(absolute), { recursive: true });
     fs.writeFileSync(absolute, test.code, 'utf-8');
     const filename = path.relative(workDir, absolute).split(path.sep).join('/');
     writtenCode.set(filename, test.code);

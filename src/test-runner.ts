@@ -5,9 +5,9 @@ import * as path from 'path';
 import { ActionConfig, GeneratedTest, TestResult } from './types';
 import {
   resolveTestPath,
-  assertSafeToWrite,
   assertStaysInRepo,
   isInsideRoot,
+  prepareTestFile,
   ALLOWED_SUFFIX,
 } from './safe-paths';
 import type { RenamedTest } from './existing-tests';
@@ -571,6 +571,10 @@ export async function writeTests(
   protect?: ProtectExisting
 ): Promise<string[]> {
   const writtenFiles: string[] = [];
+  // resolveTestPath strips one leading test-dir. For a file in a folder of the
+  // same name inside it, keep the first one, or the name leads to another file.
+  const named = (relative: string) =>
+    relative.startsWith(`${testDir}/`) ? `${testDir}/${relative}` : relative;
 
   for (const test of tests) {
     if (protect) {
@@ -587,7 +591,7 @@ export async function writeTests(
           `✋ ${resolved.relative} already exists in this repo — writing the generated test as ${to} instead of overwriting it`
         );
         protect.renamed.push({ from: resolved.relative, to });
-        test.filename = to;
+        test.filename = named(to);
       }
     }
 
@@ -604,17 +608,13 @@ export async function writeTests(
     }
     // Write the normalised name back so every downstream consumer (runTests,
     // the commit step, PR reporting) works from the value we validated.
-    test.filename = resolved.relative;
+    test.filename = named(resolved.relative);
     const filePath = resolved.absolute;
-    const dir = path.dirname(filePath);
 
-    // Filesystem-level containment: before mkdir, which follows links too, and
-    // after it, when the parent chain is real.
+    // Filesystem-level containment.
     // See safe-paths.ts: the lexical check alone is symlink-blind.
     try {
-      assertStaysInRepo(workDir, dir);
-      fs.mkdirSync(dir, { recursive: true });
-      assertSafeToWrite(path.resolve(workDir, testDir), filePath);
+      prepareTestFile(workDir, testDir, filePath);
     } catch (err) {
       core.warning(err instanceof Error ? err.message : String(err));
       continue;

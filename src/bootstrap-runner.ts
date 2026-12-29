@@ -147,14 +147,18 @@ export async function runBootstrap(
   // Never rewrite a spec the customer already has (see ProtectExisting).
   const protect: ProtectExisting = { owned: new Set(), renamed: [] };
   const written = new Set(await writeTests(falsifiable, workDir, config.testDir, protect));
-  // One that was refused (writeTests says why) has no file to run or heal.
-  const generatedTests = falsifiable.filter((t) => {
+  const isWritten = (t: GeneratedTest) => {
     try {
       return written.has(resolveTestPath(workDir, config.testDir, t.filename).absolute);
     } catch {
       return false;
     }
-  });
+  };
+  // One that was refused (writeTests says why) has no file to run or heal.
+  const generatedTests = falsifiable.filter(isWritten);
+  const refused = falsifiable
+    .filter((t) => !isWritten(t))
+    .map((t): TestResult => ({ filename: t.filename, passed: false, duration: 0 }));
 
   // Authenticated journeys: commit a ready-to-run login setup so the customer
   // only has to add two secrets (auth architecture option B).
@@ -251,7 +255,7 @@ export async function runBootstrap(
 
   const allResults = [...initialResults.filter((r) => r.passed), ...healedResults];
   const passed = allResults.filter((r) => r.passed);
-  const failed = allResults.filter((r) => !r.passed);
+  const failed = [...allResults.filter((r) => !r.passed), ...refused];
 
   // Commit the verified-passing suite, plus the auth scaffold + config when
   // authenticated journeys exist (so "add 2 secrets and re-run" works).
@@ -323,7 +327,7 @@ export async function runBootstrap(
   }
 
   return {
-    testsGenerated: generatedTests.length,
+    testsGenerated: falsifiable.length,
     testsPassed: passed.length,
     testsFailed: failed.length,
     testsHealed: healed.length,
@@ -458,10 +462,10 @@ export function buildBootstrapPRBody(
   if (needsCreds.length > 0) {
     body += '### 🔐 ' + needsCreds.length + ' journey(s) need login credentials\n';
     body += needsCreds.map((a) => `- \`${a.filename}\``).join('\n') + '\n\n';
-    body +=
-      'A ready-made login setup (`' +
-      setup.testDir +
-      '/auth.setup.ts`) is included in this PR. To activate these tests:\n\n';
+    const file = `\`${setup.testDir}/auth.setup.ts\``;
+    body += setup.withAuth
+      ? `A ready-made login setup (${file}) is included in this PR. To activate these tests:\n\n`
+      : `GreenCI could not write the login setup: ${file} is a link it does not follow (see the workflow log). Remove the link, then activate these tests:\n\n`;
     body += '1. Create a **dedicated test user** in your app (never a real account)\n';
     body +=
       '2. Add two repository secrets (Settings → Secrets and variables → Actions): `TEST_USER_EMAIL` and `TEST_USER_PASSWORD`\n';
