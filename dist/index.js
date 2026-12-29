@@ -35842,6 +35842,13 @@ function passwordPattern(password) {
 const MARKERS = /(^[ \t]*Error Context:.*$|\b(?:Error: )?No tests found\b|\bnet::ERR_\w+)/m;
 /** Name and password of an HTTP sign-in, in Base64. */
 const BASIC = /\b(basic\s+)([\w+/-]{4,}={0,2})/gi;
+/** Not a word such as "Options", which is valid Base64 too. */
+const isSignIn = (decoded, password) => decoded.includes(password) || /^[ -~]*:[ -~]*$/.test(decoded.toString('latin1'));
+/** The locator that Playwright suggests for an element can hold any piece of its text. */
+function sharesPiece(locator, password) {
+    const [text, secret] = [locator, password].map((s) => s.replace(/[^\p{L}\p{N}]/gu, ''));
+    return [...secret].some((_, i) => i + 4 <= secret.length && text.includes(secret.slice(i, i + 4)));
+}
 /** Replace the value of TEST_USER_PASSWORD in Playwright's output. Its colors and cursor moves go too. */
 function hideTestPassword(text, env = process.env) {
     const password = env.TEST_USER_PASSWORD?.trim();
@@ -35860,7 +35867,7 @@ function hideTestPassword(text, env = process.env) {
         // They stand before a value, and in the middle of it where it differs.
         // eslint-disable-next-line no-control-regex
         .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
-        .replace(BASIC, (match, start, code) => Buffer.from(code, 'base64').includes(':') ? start + HIDDEN : match)
+        .replace(BASIC, (match, start, code) => isSignIn(Buffer.from(code, 'base64'), password) ? start + HIDDEN : match)
         .split(MARKERS)
         .map((part, i) => i % 2 === 1
         ? part
@@ -35868,13 +35875,7 @@ function hideTestPassword(text, env = process.env) {
             .replace(/(\bhttps?:\/\/[^/?#\s]+)([/?#]\S*)/g, (_, origin, rest) => origin + rest.replace(inUrl, HIDDEN))
             .replace(inText, HIDDEN))
         .join('')
-        // A suggested locator leaves out the digits at the end of a text.
-        .replace(/ aka .*$/gm, (locator) => {
-        const short = password.replace(/[\d.,]+$/, '');
-        return short.length < 4 || short === password
-            ? locator
-            : hideTestPassword(locator, { TEST_USER_PASSWORD: short });
-    }));
+        .replace(/^(.*?) aka (.*)$/gm, (line, element, locator) => line.includes(HIDDEN) || sharesPiece(locator, password) ? `${element} aka ${HIDDEN}` : line));
 }
 /** Replace the values of password fields in Playwright's accessibility tree. */
 function hidePasswordFields(tree) {

@@ -69,6 +69,17 @@ const MARKERS = /(^[ \t]*Error Context:.*$|\b(?:Error: )?No tests found\b|\bnet:
 
 /** Name and password of an HTTP sign-in, in Base64. */
 const BASIC = /\b(basic\s+)([\w+/-]{4,}={0,2})/gi;
+/** Not a word such as "Options", which is valid Base64 too. */
+const isSignIn = (decoded: Buffer, password: string) =>
+  decoded.includes(password) || /^[ -~]*:[ -~]*$/.test(decoded.toString('latin1'));
+
+/** The locator that Playwright suggests for an element can hold any piece of its text. */
+function sharesPiece(locator: string, password: string): boolean {
+  const [text, secret] = [locator, password].map((s) => s.replace(/[^\p{L}\p{N}]/gu, ''));
+  return [...secret].some(
+    (_, i) => i + 4 <= secret.length && text.includes(secret.slice(i, i + 4))
+  );
+}
 
 /** Replace the value of TEST_USER_PASSWORD in Playwright's output. Its colors and cursor moves go too. */
 export function hideTestPassword(text: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -89,7 +100,7 @@ export function hideTestPassword(text: string, env: NodeJS.ProcessEnv = process.
       // eslint-disable-next-line no-control-regex
       .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
       .replace(BASIC, (match, start: string, code: string) =>
-        Buffer.from(code, 'base64').includes(':') ? start + HIDDEN : match
+        isSignIn(Buffer.from(code, 'base64'), password) ? start + HIDDEN : match
       )
       .split(MARKERS)
       .map((part, i) =>
@@ -103,13 +114,9 @@ export function hideTestPassword(text: string, env: NodeJS.ProcessEnv = process.
               .replace(inText, HIDDEN)
       )
       .join('')
-      // A suggested locator leaves out the digits at the end of a text.
-      .replace(/ aka .*$/gm, (locator) => {
-        const short = password.replace(/[\d.,]+$/, '');
-        return short.length < 4 || short === password
-          ? locator
-          : hideTestPassword(locator, { TEST_USER_PASSWORD: short });
-      })
+      .replace(/^(.*?) aka (.*)$/gm, (line, element: string, locator: string) =>
+        line.includes(HIDDEN) || sharesPiece(locator, password) ? `${element} aka ${HIDDEN}` : line
+      )
   );
 }
 

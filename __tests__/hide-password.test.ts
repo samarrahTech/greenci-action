@@ -97,12 +97,23 @@ describe('hideTestPassword (GC-609)', () => {
     ],
     ['word after a cursor move', 'sunshine', '\x1b[1A\x1b[2Ksunshine', '***'],
     [
-      'without its last digits in a suggested locator',
-      'Test@1234',
-      "1) <p>Test@1234</p> aka getByText('Test@')\n Test@",
-      "1) <p>***</p> aka getByText('***')\n Test@",
+      'pieces of it in a suggested locator',
+      'correct horse-9 battery',
+      "1) <p>My correct horse-9 battery</p> aka getByText('My correct horse')\n2) <p>…</p> aka getByText('It is correct horse')\n3) <p>…</p> aka getByText('bat cor')",
+      "1) <p>My ***</p> aka ***\n2) <p>…</p> aka ***\n3) <p>…</p> aka getByText('bat cor')",
     ],
-    ['mostly digits', 'is12345678', "x aka getByText('it is')", "x aka getByText('it is')"],
+    [
+      'a piece of symbols in a suggested locator',
+      '!!!@@##$$a',
+      "<p>!!!@@##$$a</p> aka getByText('!!!@@')",
+      '<p>***</p> aka ***',
+    ],
+    [
+      'an escaped piece in a suggested locator',
+      "don't-9-ok!",
+      "<p>…</p> aka getByText('I don\\'t')",
+      '<p>…</p> aka ***',
+    ],
     ['plus and spaces at the start', '+  ab1', 'fill("+ ab1")', 'fill("***")'],
     ['plus at the start', '+ab1', 'x +ab1 %2Bab1', 'x *** ***'],
     ['only apostrophes', "''''x", `${"'".repeat(100)} ${"'".repeat(8)}x`, `${"'".repeat(100)} ***`],
@@ -167,6 +178,13 @@ describe('hideTestPassword (GC-609)', () => {
 
   it('hides the Base64 of an HTTP sign-in, and leaves other text after "basic"', () => {
     const code = Buffer.from('u@x.co:S3cretPassw0rd').toString('base64');
+    const labels =
+      'Basic Options, Basic Overview, Basic Order, Basic Organization, basic information';
+    expect(hide(labels, 'S3cretPassw0rd')).toBe(labels);
+    expect(hide(`Basic ${code.slice(0, 18)}…`, 'S3cretPassw0rd')).toBe('Basic ***…');
+    expect(hide(`Basic ${Buffer.from('é:Pässw0rd').toString('base64')}`, 'Pässw0rd')).toBe(
+      'Basic ***'
+    );
     expect(hide(`authorization: Basic ${code}\nUse basic authentication`, 'S3cretPassw0rd')).toBe(
       'authorization: Basic ***\nUse basic authentication'
     );
