@@ -1,7 +1,9 @@
+import * as core from '@actions/core';
 import * as github from '@actions/github';
 import { postReport, postComment, fitComment } from '../src/pr-reporter';
 import { PRContext, RunReport } from '../src/types';
 
+jest.mock('@actions/core');
 jest.mock('@actions/github');
 
 const mockOctokit = {
@@ -120,7 +122,7 @@ describe('postReport', () => {
     const body: string = mockOctokit.rest.issues.createComment.mock.calls[0][0].body;
     const blocks = /^ {2}````\n[\s\S]*?^ {2}````$/gm;
     expect(body.match(blocks)).toHaveLength(3);
-    const outside = body.replace(blocks, '').replace(/`[^`\n]*`/g, '');
+    const outside = body.replace(blocks, '').replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g, '');
     expect(outside).not.toMatch(/Approved|@org|x\.test/);
   });
 
@@ -157,16 +159,16 @@ describe('postReport', () => {
       expect(await updated(comments)).toBe(expected);
     });
 
-    it("a bot's when GitHub does not say who the token is", async () => {
+    it("the workflow's own when GitHub does not say who the token is", async () => {
       mockOctokit.graphql.mockRejectedValue(new Error('not accessible'));
-      expect(await updated([{ id: 1, user: PERSON, body: MARKED }])).toBeUndefined();
+      const others = [
+        { id: 1, user: PERSON, body: MARKED },
+        { id: 2, user: { login: 'echo[bot]', type: 'Bot' }, body: MARKED },
+      ];
+      expect(await updated(others)).toBeUndefined();
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not accessible'));
       jest.clearAllMocks();
-      expect(
-        await updated([
-          { id: 1, user: PERSON, body: MARKED },
-          { id: 2, user: BOT, body: MARKED },
-        ])
-      ).toBe(2);
+      expect(await updated([...others, { id: 3, user: BOT, body: MARKED }])).toBe(3);
     });
 
     it('no comment that only quotes the marker, or has no author any more', async () => {
@@ -294,7 +296,7 @@ describe('postReport', () => {
         ...empty,
         skippedReason: 'see ![x](https://evil/p.png)\n`@org/team`',
       });
-      expect(body).toContain("`see ![x](https://evil/p.png) '@org/team'`");
+      expect(body).toContain('`` see ![x](https://evil/p.png) `@org/team` ``');
     });
 
     it('does not show a green check when every generated test was rejected', async () => {

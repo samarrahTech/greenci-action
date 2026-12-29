@@ -1,3 +1,4 @@
+import * as core from '@actions/core';
 import * as github from '@actions/github';
 import { PRContext, RunReport } from './types';
 import { renderRejectedSection } from './assertion-lint';
@@ -39,11 +40,9 @@ export async function postComment(
   });
 
   const candidates = comments.filter((c) => c.body?.startsWith(marker));
-  const own = candidates.length > 0 ? await ownLogin(octokit) : null;
-  const existingComment = candidates.find(({ user }) =>
-    own === null
-      ? user?.type === 'Bot'
-      : user?.login === own || (user?.type === 'Bot' && user.login === `${own}[bot]`)
+  const own = candidates.length > 0 ? await ownLogin(octokit) : '';
+  const existingComment = candidates.find(
+    ({ user }) => user?.login === own || (user?.type === 'Bot' && user.login === `${own}[bot]`)
   );
 
   if (existingComment) {
@@ -67,15 +66,19 @@ export async function postComment(
 }
 
 /**
- * The account the token writes as, null when GitHub does not say. GraphQL,
- * because the REST endpoint refuses the workflow's own token.
+ * The account the token writes as; the workflow's own when GitHub does not say.
+ * GraphQL, because the REST endpoint refuses the workflow's own token.
  */
-async function ownLogin(octokit: ReturnType<typeof github.getOctokit>): Promise<string | null> {
+async function ownLogin(octokit: ReturnType<typeof github.getOctokit>): Promise<string> {
   try {
     const { viewer } = await octokit.graphql<{ viewer: { login: string } }>('{ viewer { login } }');
     return viewer.login;
-  } catch {
-    return null;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : err;
+    core.warning(
+      `Could not ask GitHub which account this token is, so the report may be a new comment: ${reason}`
+    );
+    return 'github-actions[bot]';
   }
 }
 

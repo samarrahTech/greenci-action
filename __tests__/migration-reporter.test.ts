@@ -331,7 +331,7 @@ describe('buildMigrationReportBody', () => {
       ],
     });
     expect(body).not.toMatch(/^## Approved/m);
-    expect(body).toContain("`a' ## Approved \\| @org/team.cy.ts`");
+    expect(body).toContain('``a` ## Approved \\| @org/team.cy.ts``');
     expect(body).toContain('  x\n  @org/team\n');
   });
 });

@@ -37617,6 +37617,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.postReport = postReport;
 exports.postComment = postComment;
 exports.fitComment = fitComment;
+const core = __importStar(__nccwpck_require__(7484));
 const github = __importStar(__nccwpck_require__(3228));
 const assertion_lint_1 = __nccwpck_require__(3473);
 const text_1 = __nccwpck_require__(8992);
@@ -37643,10 +37644,8 @@ async function postComment(token, prContext, report, marker) {
         per_page: 100,
     });
     const candidates = comments.filter((c) => c.body?.startsWith(marker));
-    const own = candidates.length > 0 ? await ownLogin(octokit) : null;
-    const existingComment = candidates.find(({ user }) => own === null
-        ? user?.type === 'Bot'
-        : user?.login === own || (user?.type === 'Bot' && user.login === `${own}[bot]`));
+    const own = candidates.length > 0 ? await ownLogin(octokit) : '';
+    const existingComment = candidates.find(({ user }) => user?.login === own || (user?.type === 'Bot' && user.login === `${own}[bot]`));
     if (existingComment) {
         const { data } = await octokit.rest.issues.updateComment({
             owner: prContext.owner,
@@ -37665,16 +37664,18 @@ async function postComment(token, prContext, report, marker) {
     return data.html_url;
 }
 /**
- * The account the token writes as, null when GitHub does not say. GraphQL,
- * because the REST endpoint refuses the workflow's own token.
+ * The account the token writes as; the workflow's own when GitHub does not say.
+ * GraphQL, because the REST endpoint refuses the workflow's own token.
  */
 async function ownLogin(octokit) {
     try {
         const { viewer } = await octokit.graphql('{ viewer { login } }');
         return viewer.login;
     }
-    catch {
-        return null;
+    catch (err) {
+        const reason = err instanceof Error ? err.message : err;
+        core.warning(`Could not ask GitHub which account this token is, so the report may be a new comment: ${reason}`);
+        return 'github-actions[bot]';
     }
 }
 /** GitHub rejects a comment body over 65,536 characters; then the PR would get no report at all. */
@@ -40692,29 +40693,39 @@ function cut(text, max) {
     const end = /[\uD800-\uDBFF]/.test(text[max - 1]) ? max - 1 : max;
     return text.slice(0, end);
 }
+/** The longest backtick run left in a quoted text, see delimiter(). */
+const MAX_TICKS = 50;
+function shortenTicks(text) {
+    return text.replace(/`{51,}/g, '`'.repeat(MAX_TICKS));
+}
+/**
+ * Backticks that the text cannot close: more than its longest run. GitHub takes
+ * no code span delimiter over 80 and lets 255 close any block, so the text goes
+ * through shortenTicks() first.
+ */
+function delimiter(text, min) {
+    const runs = (text.match(/`+/g) ?? []).map((run) => run.length);
+    return '`'.repeat(Math.max(min, ...runs.map((length) => length + 1)));
+}
 /** One-line code span: markdown, HTML and mentions inside it render as text. */
 function inertText(text) {
-    const oneLine = text
-        .replace(/[\r\n]+/g, ' ')
-        .replace(/`/g, "'")
-        .trim();
-    return '`' + oneLine + '`';
+    const line = shortenTicks(text.replace(/[\r\n]+/g, ' ').trim()) || '(none)';
+    const ticks = delimiter(line, 1);
+    // A backtick at the edge would join the delimiter; GitHub drops one space at both ends.
+    const pad = /^`|`$/.test(line) ? ' ' : '';
+    return ticks + pad + line + pad + ticks;
 }
-/** A code block whose fence is longer than any backtick run in the text, so the text cannot close it. */
+/** A code block that shows the text as it is. */
 function codeBlock(text, indent = '') {
-    const lines = text.split(/\r\n?|\n/);
-    let longest = 0;
-    for (const run of text.match(/`+/g) ?? [])
-        longest = Math.max(longest, run.length);
-    const fence = '`'.repeat(Math.max(3, longest + 1));
+    const content = shortenTicks(text);
+    const fence = delimiter(content, 3);
+    const lines = content.split(/\r\n?|\n/);
     return [fence, ...lines, fence].map((l) => indent + l).join('\n') + '\n';
 }
 /** First lines of a text (an error, the healer's reasoning), folded, inside a list item. */
 function detailsBlock(summary, text) {
-    const start = text
-        .split(/\r\n?|\n/)
-        .slice(0, 5)
-        .join('\n');
+    const lines = text.split(/\r\n?|\n/).slice(0, 5);
+    const start = cut(lines.join('\n'), 2000);
     return `  <details><summary>${summary}</summary>\n\n${codeBlock(start, '  ')}  </details>\n\n`;
 }
 
