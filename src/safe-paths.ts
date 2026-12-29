@@ -146,6 +146,30 @@ export function assertNoLinks(root: string, p: string): void {
   }
 }
 
+/**
+ * Throws when writing or creating p would land outside the repository or in
+ * its .git, which a link in a pull request can arrange. A link to another
+ * place in the repository is fine. One whose target does not exist is not: a
+ * write creates the target, and nothing can say where that is.
+ */
+export function assertStaysInRepo(workDir: string, p: string): void {
+  let existing = path.resolve(p);
+  while (!fs.lstatSync(existing, { throwIfNoEntry: false })) existing = path.dirname(existing);
+  const name = path.relative(workDir, existing) || '.';
+  let real: string;
+  try {
+    real = fs.realpathSync.native(existing);
+  } catch {
+    throw new Error(`${name} is a symbolic link without a target`);
+  }
+  const relative = path.relative(fs.realpathSync.native(workDir), real);
+  const parts = relative.split(path.sep);
+  if (parts[0] === '..' || path.isAbsolute(relative)) {
+    throw new Error(`${name} leads outside the repository`);
+  }
+  if (parts.includes('.git')) throw new Error(`${name} leads into .git`);
+}
+
 /** True when p, with every symlink resolved, is root or lies under it. */
 export function isInsideRoot(root: string, p: string): boolean {
   const realRoot = realPathOrSelf(root);

@@ -96,6 +96,27 @@ describe('generateAndRunTests', () => {
     expect(report.testsFailed).toBe(0);
   });
 
+  it('hands over the code to commit: as generated, or as healed', async () => {
+    const report = await generateAndRunTests(mockContext, mockConfig, mockLLMClient, '/tmp');
+    expect(report.specCode).toEqual({ [mockTest.filename]: mockTest.code });
+    const only = { ...mockConfig, mode: 'generate-only' as const };
+    expect((await generateAndRunTests(mockContext, only, mockLLMClient, '/tmp')).specCode).toEqual({
+      [mockTest.filename]: mockTest.code,
+    });
+
+    (runTests as jest.Mock).mockResolvedValueOnce([
+      { filename: mockTest.filename, passed: false, duration: 5, error: 'boom' },
+    ]);
+    (healFailedTests as jest.Mock).mockResolvedValueOnce({
+      healed: [{ ...mockTest, code: '// healed' }],
+      results: [{ filename: mockTest.filename, passed: true, duration: 5 }],
+      suspectedBugs: [],
+      authBlocked: [],
+    });
+    const healed = await generateAndRunTests(mockContext, mockConfig, mockLLMClient, '/tmp');
+    expect(healed.specCode).toEqual({ [mockTest.filename]: '// healed' });
+  });
+
   // GC-120: with max-retries: 0 the healer was skipped altogether, and it is
   // the healer that hands failed results back. A run with a failing test
   // reported 0 failed.

@@ -3,6 +3,7 @@
 // (azure-devops/index.ts) both use it, each with its own logging.
 import * as fs from 'fs';
 import * as path from 'path';
+import { assertStaysInRepo } from './safe-paths';
 
 /** Single-quoted TS string literal: inputs come from action inputs and package.json. */
 export function q(value: string): string {
@@ -97,6 +98,7 @@ export function writeBaseUrlOverride(workDir: string, configFile: string): strin
   if (fs.readFileSync(path.join(workDir, configFile), 'utf-8').includes(GENERATED_CONFIG_MARKER))
     return null;
   const name = overrideConfigName(configFile);
+  assertStaysInRepo(workDir, path.join(workDir, name));
   fs.writeFileSync(path.join(workDir, name), baseUrlOverrideSource(configFile), 'utf-8');
   return name;
 }

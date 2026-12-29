@@ -1,22 +1,16 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
-import { commitNewFiles, commitTests, forkCommitSkip, isOnBranch } from '../src/git-ops';
+import {
+  commitNewFiles,
+  commitTests,
+  createBootstrapPR,
+  forkCommitSkip,
+  isOnBranch,
+} from '../src/git-ops';
 import { PRContext } from '../src/types';
 
 jest.mock('@actions/core');
 jest.mock('@actions/github');
-
-// Mock only specific fs functions, not the whole module
-const mockExistsSync = jest.fn().mockReturnValue(true);
-const mockReadFileSync = jest.fn().mockReturnValue('test content');
-jest.mock('fs', () => {
-  const actual = jest.requireActual('fs');
-  return {
-    ...actual,
-    existsSync: (...args: unknown[]) => mockExistsSync(...args),
-    readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
-  };
-});
 
 const mockOctokit = {
   rest: {
@@ -27,8 +21,10 @@ const mockOctokit = {
       createTree: jest.fn(),
       createCommit: jest.fn(),
       updateRef: jest.fn(),
+      createRef: jest.fn(),
     },
-    repos: { getContent: jest.fn() },
+    pulls: { create: jest.fn() },
+    repos: { getContent: jest.fn(), get: jest.fn() },
   },
 };
 
@@ -43,12 +39,12 @@ const prContext: PRContext = {
   headRepo: 'test-owner/test-repo',
 };
 
+const spec = (name: string) => ({ path: `e2e/${name}.spec.ts`, content: `// ${name}` });
+
 describe('commitTests', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (github.getOctokit as jest.Mock).mockReturnValue(mockOctokit);
-    mockExistsSync.mockReturnValue(true);
-    mockReadFileSync.mockReturnValue('test content');
 
     mockOctokit.rest.git.getRef.mockResolvedValue({ data: { object: { sha: 'ref-sha' } } });
     mockOctokit.rest.git.getCommit.mockResolvedValue({ data: { tree: { sha: 'tree-sha' } } });
@@ -59,14 +55,17 @@ describe('commitTests', () => {
   });
 
   it('should return empty array when no files provided', async () => {
-    const result = await commitTests('mock-token', prContext, [], '/work');
+    const result = await commitTests('mock-token', prContext, []);
     expect(result).toEqual([]);
   });
 
   it('should commit test files and return relative paths', async () => {
-    const result = await commitTests('mock-token', prContext, ['/work/e2e/test.spec.ts'], '/work');
+    const result = await commitTests('mock-token', prContext, [spec('test')]);
     expect(result).toEqual(['e2e/test.spec.ts']);
     expect(mockOctokit.rest.git.createBlob).toHaveBeenCalledTimes(1);
+    expect(mockOctokit.rest.git.createBlob).toHaveBeenCalledWith(
+      expect.objectContaining({ content: '// test' })
+    );
     expect(mockOctokit.rest.git.createCommit).toHaveBeenCalledWith(
       expect.objectContaining({ message: '🤖 GreenCI: Add AI-generated E2E tests' })
     );
@@ -81,7 +80,7 @@ describe('commitTests', () => {
     ['a fork that was deleted', ''],
   ])('commits nothing for a pull request from %s', async (_name, headRepo) => {
     const fork = { ...prContext, branch: 'main', headRepo };
-    const result = await commitTests('mock-token', fork, ['/work/e2e/test.spec.ts'], '/work');
+    const result = await commitTests('mock-token', fork, [spec('test')]);
     expect(result).toEqual([]);
     expect(github.getOctokit).not.toHaveBeenCalled();
     expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('comes from a fork'));
@@ -92,21 +91,30 @@ describe('commitTests', () => {
     expect(forkCommitSkip({ ...prContext, owner: 'Test-Owner' })).toBeUndefined();
   });
 
-  it('should skip files that do not exist', async () => {
-    mockExistsSync.mockReturnValue(false);
-    const result = await commitTests('mock-token', prContext, ['/work/missing.ts'], '/work');
-    expect(result).toEqual([]);
-  });
-
   it('should handle multiple files', async () => {
-    const result = await commitTests(
-      'mock-token',
-      prContext,
-      ['/work/e2e/a.spec.ts', '/work/e2e/b.spec.ts'],
-      '/work'
-    );
+    const result = await commitTests('mock-token', prContext, [spec('a'), spec('b')]);
     expect(result).toHaveLength(2);
     expect(mockOctokit.rest.git.createBlob).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens the bootstrap PR with the given content, and none without files', async () => {
+    const { git, pulls, repos } = mockOctokit.rest;
+    repos.get.mockResolvedValue({ data: { default_branch: 'main' } });
+    pulls.create.mockResolvedValue({ data: { number: 1, html_url: 'https://x/pr/1' } });
+    const open = (files: { path: string; content: string }[]) =>
+      createBootstrapPR('mock-token', 'o', 'r', files, 'body');
+
+    await expect(open([])).rejects.toThrow('no committable test files');
+    expect(git.createRef).not.toHaveBeenCalled();
+
+    expect(await open([spec('a')])).toEqual({
+      prUrl: 'https://x/pr/1',
+      committedFiles: ['e2e/a.spec.ts'],
+    });
+    expect(git.createBlob).toHaveBeenCalledWith(expect.objectContaining({ content: '// a' }));
+    expect(git.createTree).toHaveBeenCalledWith(
+      expect.objectContaining({ tree: [expect.objectContaining({ path: 'e2e/a.spec.ts' })] })
+    );
   });
 
   describe('isOnBranch', () => {
@@ -173,10 +181,9 @@ describe('commitTests', () => {
       expect(mockOctokit.rest.git.updateRef).not.toHaveBeenCalled();
     });
 
-    it('commits the given content and never reads the disk', async () => {
+    it('commits the given content', async () => {
       getContent.mockRejectedValue(missing());
       await commitNewFiles('mock-token', prContext, files);
-      expect(mockReadFileSync).not.toHaveBeenCalled();
       const sent = mockOctokit.rest.git.createBlob.mock.calls.map((c) => c[0].content);
       expect(sent).toEqual(['a in memory', 'b in memory']);
     });

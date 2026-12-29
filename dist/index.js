@@ -33449,6 +33449,7 @@ exports.classifyAuthFailure = classifyAuthFailure;
 exports.isAuthSetupFailure = isAuthSetupFailure;
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
+const safe_paths_1 = __nccwpck_require__(3);
 /**
  * Option B of the auth architecture (see greenci-internal/auth-testing-options.md):
  * when generated specs reference storageState, commit a ready-to-run
@@ -33580,12 +33581,14 @@ setup('authenticate', async ({ page }) => {
  * Write the setup file into the test dir — unless the repo already has one.
  * The committed file is the customer's ("this file is yours"): a re-run must
  * never overwrite their edits (a hardened credentials guard, custom locators).
+ * Throws when a link would take the file out of the repository.
  */
 function writeAuthScaffold(workDir, testDir, loginPath) {
     const filePath = authSetupPath(workDir, testDir);
     if (fs.existsSync(filePath)) {
         return { path: filePath, created: false };
     }
+    (0, safe_paths_1.assertStaysInRepo)(workDir, filePath);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, authSetupSource(loginPath), 'utf-8');
     return { path: filePath, created: true };
@@ -33933,6 +33936,7 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
     if (!llmClient.bootstrapTests) {
         throw new Error(`The '${config.llmProvider}' provider does not support bootstrap mode.`);
     }
+    const relative = (absolute) => path.relative(workDir, absolute);
     const journeys = (0, bootstrap_context_1.parseJourneys)(config.journeys);
     core.info(`🧭 Bootstrapping suite for ${journeys.length} journey(s)`);
     // Zero-test repos won't have Playwright yet. Installed before the capture
@@ -33973,12 +33977,12 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
     });
     // A spec that cannot fail would be committed as "passing" and read by the
     // customer as proof the suite is hollow. Drop it before it touches disk.
-    const { kept: generatedTests, rejected } = (0, assertion_lint_1.rejectTautologies)(proposed);
+    const { kept: falsifiable, rejected } = (0, assertion_lint_1.rejectTautologies)(proposed);
     for (const r of rejected) {
         core.warning(`🚫 Rejected ${r.filename}: ${r.reason}`);
     }
-    core.info(`Generated ${generatedTests.length} test file(s)`);
-    if (generatedTests.length === 0) {
+    core.info(`Generated ${falsifiable.length} test file(s)`);
+    if (falsifiable.length === 0) {
         if (rejected.length > 0) {
             // Nothing to open a PR with, so the log is the only place this can go.
             core.warning(`All ${rejected.length} generated spec(s) were discarded because none contained an assertion that could fail. ` +
@@ -33995,20 +33999,36 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
     }
     // Never rewrite a spec the customer already has (see ProtectExisting).
     const protect = { owned: new Set(), renamed: [] };
-    await (0, test_runner_1.writeTests)(generatedTests, workDir, config.testDir, protect);
+    const written = new Set(await (0, test_runner_1.writeTests)(falsifiable, workDir, config.testDir, protect));
+    // One that was refused (writeTests says why) has no file to run or heal.
+    const generatedTests = falsifiable.filter((t) => {
+        try {
+            return written.has((0, safe_paths_1.resolveTestPath)(workDir, config.testDir, t.filename).absolute);
+        }
+        catch {
+            return false;
+        }
+    });
     // Authenticated journeys: commit a ready-to-run login setup so the customer
     // only has to add two secrets (auth architecture option B).
-    const withAuth = (0, auth_scaffold_1.needsAuthScaffold)(generatedTests);
-    let authSetupPath = null;
-    let authSetupCreated = false;
+    let withAuth = (0, auth_scaffold_1.needsAuthScaffold)(generatedTests);
+    // Only a scaffold THIS run wrote is ours to commit; the customer's own
+    // auth.setup.ts is already in their tree.
+    let authSetup = null;
     if (withAuth) {
         const loginPath = (0, auth_scaffold_1.loginPathFromJourneys)(journeys);
-        const scaffold = (0, auth_scaffold_1.writeAuthScaffold)(workDir, config.testDir, loginPath);
-        authSetupPath = scaffold.path;
-        authSetupCreated = scaffold.created;
-        core.info(scaffold.created
-            ? `🔐 Authenticated journeys detected — wrote ${config.testDir}/${auth_scaffold_1.AUTH_SETUP_FILENAME} (login page: ${loginPath})`
-            : `🔐 Authenticated journeys detected — keeping your existing ${config.testDir}/${auth_scaffold_1.AUTH_SETUP_FILENAME} (not overwritten)`);
+        try {
+            const scaffold = (0, auth_scaffold_1.writeAuthScaffold)(workDir, config.testDir, loginPath);
+            if (scaffold.created)
+                authSetup = { path: relative(scaffold.path), content: (0, auth_scaffold_1.authSetupSource)(loginPath) };
+            core.info(scaffold.created
+                ? `🔐 Authenticated journeys detected — wrote ${config.testDir}/${auth_scaffold_1.AUTH_SETUP_FILENAME} (login page: ${loginPath})`
+                : `🔐 Authenticated journeys detected — keeping your existing ${config.testDir}/${auth_scaffold_1.AUTH_SETUP_FILENAME} (not overwritten)`);
+        }
+        catch (err) {
+            withAuth = false;
+            core.warning(`The sign-in setup was not written: ${err instanceof Error ? err.message : String(err)}`);
+        }
     }
     if (!playwrightReady)
         installedPlaywright = await (0, test_runner_1.ensurePlaywright)(workDir);
@@ -34061,9 +34081,11 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
     // authenticated journeys exist (so "add 2 secrets and re-run" works).
     // Last gate before these paths become a commit: re-resolve rather than
     // trusting that the name still matches what writeTests validated.
+    const code = new Map([...generatedTests, ...healed].map((t) => [t.filename, t.code]));
     const passingFiles = passed.flatMap((r) => {
         try {
-            return [(0, safe_paths_1.resolveTestPath)(workDir, config.testDir, r.filename).absolute];
+            const { absolute } = (0, safe_paths_1.resolveTestPath)(workDir, config.testDir, r.filename);
+            return [{ path: relative(absolute), content: code.get(r.filename) }];
         }
         catch (err) {
             core.warning(err instanceof Error ? err.message : String(err));
@@ -34072,12 +34094,10 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
     });
     const commitFiles = [...passingFiles];
     if (withAuth && passingFiles.length > 0) {
-        // Only a scaffold THIS run wrote is ours to commit; the customer's own
-        // auth.setup.ts is already in their tree.
-        if (authSetupPath && authSetupCreated)
-            commitFiles.push(authSetupPath);
-        if (createdConfig)
-            commitFiles.push(path.join(workDir, 'playwright.config.ts'));
+        if (authSetup)
+            commitFiles.push(authSetup);
+        if (configSource !== null)
+            commitFiles.push({ path: 'playwright.config.ts', content: configSource });
     }
     // The specs import @playwright/test. When this run had to install it, add
     // it to the repo for real, or the merged PR breaks tsc and lint.
@@ -34092,7 +34112,10 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
             (0, dev_dependency_1.restoreFiles)(dependency.files);
             dependency = { status: 'manual', files: [] };
         }
-        commitFiles.push(...dependency.files.map((f) => f.path));
+        commitFiles.push(...dependency.files.map((f) => ({
+            path: relative(f.path),
+            content: f.after.toString('utf-8'),
+        })));
     }
     let prUrl = null;
     if (config.autoCommit && token && passingFiles.length > 0) {
@@ -34111,7 +34134,7 @@ async function runBootstrap(config, llmClient, workDir, token, repo) {
             rejected,
             configSource: configSource ?? undefined,
         });
-        const result = await (0, git_ops_1.createBootstrapPR)(token, repo.owner, repo.repo, commitFiles, workDir, body);
+        const result = await (0, git_ops_1.createBootstrapPR)(token, repo.owner, repo.repo, commitFiles, body);
         prUrl = result.prUrl;
     }
     else if (passingFiles.length === 0) {
@@ -35106,9 +35129,11 @@ async function savePlaywrightDevDependency(workDir) {
         if (was !== is)
             return giveUp(`it rewrote ${route.lockfile} in a different format (${was || 'unknown'} → ${is || 'unknown'}); the runner's ${route.tool} is not the version this repo uses`);
     }
-    const files = committable
-        .filter(differs)
-        .map((f) => ({ path: path.join(workDir, f), before: before.get(f) }));
+    const files = committable.filter(differs).map((f) => ({
+        path: path.join(workDir, f),
+        before: before.get(f),
+        after: now(f),
+    }));
     core.info(`📦 Added ${PACKAGE}@${version} to devDependencies with ${route.tool} (${committable.join(', ')})`);
     return { status: 'saved', files };
 }
@@ -35492,7 +35517,6 @@ exports.unchangedOnDefaultBranch = unchangedOnDefaultBranch;
 exports.createBootstrapPR = createBootstrapPR;
 const core = __importStar(__nccwpck_require__(7484));
 const github = __importStar(__nccwpck_require__(3228));
-const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
 const dev_dependency_1 = __nccwpck_require__(5679);
 /**
@@ -35506,9 +35530,13 @@ function forkCommitSkip(prContext) {
         return undefined;
     return 'The tests were not committed: this pull request comes from a fork, and GreenCI commits only to branches of this repository.';
 }
-/** Commits the files, as they are on disk, on top of the pull request's branch. */
-async function commitTests(token, prContext, testFiles, workDir) {
-    if (testFiles.length === 0) {
+/**
+ * Commits the files on top of the pull request's branch. As everywhere in this
+ * file, the content comes from the caller: the specs have run by now, and could
+ * have changed what is on disk or put a link there.
+ */
+async function commitTests(token, prContext, files) {
+    if (files.length === 0) {
         core.info('No test files to commit');
         return [];
     }
@@ -35516,17 +35544,6 @@ async function commitTests(token, prContext, testFiles, workDir) {
     if (skip) {
         core.warning(skip);
         return [];
-    }
-    const files = [];
-    for (const filePath of testFiles) {
-        if (!fs.existsSync(filePath)) {
-            core.warning(`Test file not found, skipping: ${filePath}`);
-            continue;
-        }
-        files.push({
-            path: path.relative(workDir, filePath),
-            content: fs.readFileSync(filePath, 'utf-8'),
-        });
     }
     const octokit = github.getOctokit(token);
     await commitOnto(octokit, prContext, await branchHead(octokit, prContext), files);
@@ -35536,8 +35553,7 @@ async function commitTests(token, prContext, testFiles, workDir) {
  * Commits only the files that the pull request's branch does not have, and
  * returns the paths of the others as `existing`. The check reads the commit
  * that the new one is built on, and the ref moves only forward, so a file pushed
- * while the run was going is not replaced. The content comes from the caller:
- * the specs have run by now, and could have changed what is on disk.
+ * while the run was going is not replaced.
  */
 async function commitNewFiles(token, prContext, files) {
     const skip = forkCommitSkip(prContext);
@@ -35566,12 +35582,8 @@ async function branchHead(octokit, prContext) {
     });
     return data.object.sha;
 }
-async function commitOnto(octokit, prContext, parent, files) {
-    if (files.length === 0)
-        return;
-    const { owner, repo } = prContext;
-    const { data: commit } = await octokit.rest.git.getCommit({ owner, repo, commit_sha: parent });
-    const treeItems = [];
+async function treeOf(octokit, owner, repo, files) {
+    const items = [];
     for (const file of files) {
         const { data: blob } = await octokit.rest.git.createBlob({
             owner,
@@ -35579,18 +35591,25 @@ async function commitOnto(octokit, prContext, parent, files) {
             content: file.content,
             encoding: 'utf-8',
         });
-        treeItems.push({
+        items.push({
             path: file.path.split(path.sep).join('/'),
             mode: '100644',
             type: 'blob',
             sha: blob.sha,
         });
     }
+    return items;
+}
+async function commitOnto(octokit, prContext, parent, files) {
+    if (files.length === 0)
+        return;
+    const { owner, repo } = prContext;
+    const { data: commit } = await octokit.rest.git.getCommit({ owner, repo, commit_sha: parent });
     const { data: tree } = await octokit.rest.git.createTree({
         owner,
         repo,
         base_tree: commit.tree.sha,
-        tree: treeItems,
+        tree: await treeOf(octokit, owner, repo, files),
     });
     const { data: newCommit } = await octokit.rest.git.createCommit({
         owner,
@@ -35671,7 +35690,9 @@ async function unchangedOnDefaultBranch(token, owner, repo, workDir, files) {
  * generated suite to a new branch off the default branch and open a PR.
  * Returns the PR URL and the list of committed files.
  */
-async function createBootstrapPR(token, owner, repo, testFiles, workDir, prBody) {
+async function createBootstrapPR(token, owner, repo, files, prBody) {
+    if (files.length === 0)
+        throw new Error('Bootstrap produced no committable test files');
     const octokit = github.getOctokit(token);
     const { data: repoInfo } = await octokit.rest.repos.get({ owner, repo });
     const defaultBranch = repoInfo.default_branch;
@@ -35692,32 +35713,11 @@ async function createBootstrapPR(token, owner, repo, testFiles, workDir, prBody)
         ref: `refs/heads/${branchName}`,
         sha: baseRef.object.sha,
     });
-    const treeItems = [];
-    const committedFiles = [];
-    for (const filePath of testFiles) {
-        if (!fs.existsSync(filePath)) {
-            core.warning(`Test file not found, skipping: ${filePath}`);
-            continue;
-        }
-        const content = fs.readFileSync(filePath, 'utf-8');
-        const relativePath = path.relative(workDir, filePath);
-        const { data: blob } = await octokit.rest.git.createBlob({
-            owner,
-            repo,
-            content,
-            encoding: 'utf-8',
-        });
-        treeItems.push({ path: relativePath, mode: '100644', type: 'blob', sha: blob.sha });
-        committedFiles.push(relativePath);
-    }
-    if (treeItems.length === 0) {
-        throw new Error('Bootstrap produced no committable test files');
-    }
     const { data: tree } = await octokit.rest.git.createTree({
         owner,
         repo,
         base_tree: baseCommit.tree.sha,
-        tree: treeItems,
+        tree: await treeOf(octokit, owner, repo, files),
     });
     const { data: newCommit } = await octokit.rest.git.createCommit({
         owner,
@@ -35754,7 +35754,7 @@ async function createBootstrapPR(token, owner, repo, testFiles, workDir, prBody)
         throw err;
     }
     core.info(`Opened bootstrap PR #${pr.number}: ${pr.html_url}`);
-    return { prUrl: pr.html_url, committedFiles };
+    return { prUrl: pr.html_url, committedFiles: files.map((f) => f.path) };
 }
 
 
@@ -35978,15 +35978,19 @@ async function run() {
                 .flatMap((t) => {
                 // Last gate before commit — see safe-paths.ts.
                 try {
-                    return [(0, safe_paths_1.resolveTestPath)(workDir, testDir, t.filename).absolute];
+                    const { absolute } = (0, safe_paths_1.resolveTestPath)(workDir, testDir, t.filename);
+                    const content = report.specCode?.[t.filename];
+                    if (content === undefined)
+                        throw new Error(`No code to commit for ${t.filename}`);
+                    return [{ path: path.relative(workDir, absolute), content }];
                 }
                 catch (err) {
                     core.warning(err instanceof Error ? err.message : String(err));
                     return [];
                 }
             });
-            core.info(`Attempting to commit ${passingFiles.length} file(s): ${passingFiles.join(', ')}`);
-            const committed = await (0, git_ops_1.commitTests)(token, prContext, passingFiles, workDir);
+            core.info(`Attempting to commit ${passingFiles.length} file(s): ${passingFiles.map((f) => f.path).join(', ')}`);
+            const committed = await (0, git_ops_1.commitTests)(token, prContext, passingFiles);
             report.committedFiles = committed;
         }
         if (report.testsPassed > 0)
@@ -37195,6 +37199,7 @@ exports.fileFilter = fileFilter;
 // (azure-devops/index.ts) both use it, each with its own logging.
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
+const safe_paths_1 = __nccwpck_require__(3);
 /** Single-quoted TS string literal: inputs come from action inputs and package.json. */
 function q(value) {
     return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n')}'`;
@@ -37282,6 +37287,7 @@ function writeBaseUrlOverride(workDir, configFile) {
     if (fs.readFileSync(path.join(workDir, configFile), 'utf-8').includes(exports.GENERATED_CONFIG_MARKER))
         return null;
     const name = overrideConfigName(configFile);
+    (0, safe_paths_1.assertStaysInRepo)(workDir, path.join(workDir, name));
     fs.writeFileSync(path.join(workDir, name), baseUrlOverrideSource(configFile), 'utf-8');
     return name;
 }
@@ -39030,6 +39036,7 @@ exports.ALLOWED_SUFFIX = exports.UnsafeTestPathError = void 0;
 exports.resolveTestPath = resolveTestPath;
 exports.assertSafeToWrite = assertSafeToWrite;
 exports.assertNoLinks = assertNoLinks;
+exports.assertStaysInRepo = assertStaysInRepo;
 exports.isInsideRoot = isInsideRoot;
 exports.realPathOrSelf = realPathOrSelf;
 exports.isSafeTestPath = isSafeTestPath;
@@ -39157,6 +39164,32 @@ function assertNoLinks(root, p) {
             throw new Error(`${path.relative(root, current)} is a symbolic link`);
         }
     }
+}
+/**
+ * Throws when writing or creating p would land outside the repository or in
+ * its .git, which a link in a pull request can arrange. A link to another
+ * place in the repository is fine. One whose target does not exist is not: a
+ * write creates the target, and nothing can say where that is.
+ */
+function assertStaysInRepo(workDir, p) {
+    let existing = path.resolve(p);
+    while (!fs.lstatSync(existing, { throwIfNoEntry: false }))
+        existing = path.dirname(existing);
+    const name = path.relative(workDir, existing) || '.';
+    let real;
+    try {
+        real = fs.realpathSync.native(existing);
+    }
+    catch {
+        throw new Error(`${name} is a symbolic link without a target`);
+    }
+    const relative = path.relative(fs.realpathSync.native(workDir), real);
+    const parts = relative.split(path.sep);
+    if (parts[0] === '..' || path.isAbsolute(relative)) {
+        throw new Error(`${name} leads outside the repository`);
+    }
+    if (parts.includes('.git'))
+        throw new Error(`${name} leads into .git`);
 }
 /** True when p, with every symlink resolved, is root or lies under it. */
 function isInsideRoot(root, p) {
@@ -39547,6 +39580,8 @@ function extractTestTitles(code) {
     }
     return { titles: all.slice(0, MAX_TITLES), moreTitles: Math.max(0, all.length - MAX_TITLES) };
 }
+/** A later test wins, as it does on disk. */
+const codeByFilename = (tests) => Object.fromEntries(tests.map((t) => [t.filename, t.code]));
 /**
  * Titles of the version on disk: after a heal that is the healed spec, and
  * after heals that all failed it is the last attempt, which is what the
@@ -39682,6 +39717,7 @@ async function generateAndRunTests(context, config, llmClient, workDir, state = 
             committedFiles: [],
             rejectedTests,
             testDetails: describe(),
+            specCode: codeByFilename(writtenTests),
         };
     }
     // 3. Run tests (installing Playwright + a minimal config if the repo lacks them)
@@ -39736,6 +39772,7 @@ async function generateAndRunTests(context, config, llmClient, workDir, state = 
         suspectedBugs,
         rejectedTests,
         testDetails: describe(),
+        specCode: codeByFilename([...writtenTests, ...healedTests]),
     };
 }
 /**
@@ -40062,7 +40099,8 @@ function ensureBaseUrlOverride(workDir, config) {
  * Without a Playwright config, relative page.goto('/...') calls fail because
  * there is no baseURL. If the repo has no config, write a minimal one so the
  * generated tests run. Returns the source it wrote (callers show it to the
- * customer or commit it), or null when the repo already had a config.
+ * customer or commit it), or null when the repo already had a config or a link
+ * would take the file out of the repository.
  *
  * `devServer`: pass `detectDevServer(workDir)` when the file is for the
  * customer (bootstrap); `undefined` for a run-only config nobody will see.
@@ -40071,7 +40109,16 @@ function ensurePlaywrightConfig(workDir, baseUrl, testDir, withAuthSetup = false
     if ((0, playwright_config_1.findPlaywrightConfig)(workDir))
         return null;
     const config = playwrightConfigSource({ baseUrl, testDir, withAuthSetup, devServer });
-    fs.writeFileSync(path.join(workDir, 'playwright.config.ts'), config, 'utf-8');
+    const file = path.join(workDir, 'playwright.config.ts');
+    try {
+        (0, safe_paths_1.assertStaysInRepo)(workDir, file);
+    }
+    catch (err) {
+        core.warning(`No Playwright config was written: ${err instanceof Error ? err.message : String(err)}. ` +
+            `Tests run without ${baseUrl} as their base URL`);
+        return null;
+    }
+    fs.writeFileSync(file, config, 'utf-8');
     core.info(`⚙️ No Playwright config found — wrote a minimal playwright.config.ts (baseURL: ${baseUrl}` +
         (devServer
             ? `, local webServer: ${devServer.command})`
@@ -40300,12 +40347,12 @@ async function writeTests(tests, workDir, testDir = 'e2e', protect) {
         test.filename = resolved.relative;
         const filePath = resolved.absolute;
         const dir = path.dirname(filePath);
-        if (!fs.existsSync(dir)) {
-            fs.mkdirSync(dir, { recursive: true });
-        }
-        // Filesystem-level containment, after mkdir so the parent chain is real.
+        // Filesystem-level containment: before mkdir, which follows links too, and
+        // after it, when the parent chain is real.
         // See safe-paths.ts: the lexical check alone is symlink-blind.
         try {
+            (0, safe_paths_1.assertStaysInRepo)(workDir, dir);
+            fs.mkdirSync(dir, { recursive: true });
             (0, safe_paths_1.assertSafeToWrite)(path.resolve(workDir, testDir), filePath);
         }
         catch (err) {

@@ -71,6 +71,10 @@ export function extractTestTitles(code: string): Omit<TestDetail, 'replacedExist
   return { titles: all.slice(0, MAX_TITLES), moreTitles: Math.max(0, all.length - MAX_TITLES) };
 }
 
+/** A later test wins, as it does on disk. */
+const codeByFilename = (tests: GeneratedTest[]): Record<string, string> =>
+  Object.fromEntries(tests.map((t) => [t.filename, t.code]));
+
 /**
  * Titles of the version on disk: after a heal that is the healed spec, and
  * after heals that all failed it is the last attempt, which is what the
@@ -238,6 +242,7 @@ export async function generateAndRunTests(
       committedFiles: [],
       rejectedTests,
       testDetails: describe(),
+      specCode: codeByFilename(writtenTests),
     };
   }
 
@@ -308,6 +313,7 @@ export async function generateAndRunTests(
     suspectedBugs,
     rejectedTests,
     testDetails: describe(),
+    specCode: codeByFilename([...writtenTests, ...healedTests]),
   };
 }
 

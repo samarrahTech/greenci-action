@@ -90,6 +90,7 @@ describe('index (run)', () => {
       filesChanged: ['src/app.ts'],
       duration: 5000,
       tests: [{ filename: 'e2e/app.spec.ts', passed: true, duration: 2000 }],
+      specCode: { 'e2e/app.spec.ts': '// written' },
       committedFiles: [],
     });
     (commitTests as jest.Mock).mockResolvedValue(['e2e/app.spec.ts']);
@@ -377,6 +378,25 @@ describe('index (run)', () => {
     (forkCommitSkip as jest.Mock).mockReset();
     expect((runBootstrap as jest.Mock).mock.calls[0][0].autoCommit).toBe(autoCommit);
     if (!autoCommit) expect(core.warning).toHaveBeenCalledWith(skip);
+  });
+
+  it('commits the code GreenCI wrote, whatever is on disk after the run', async () => {
+    (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, autoCommit: true });
+    await executeRun();
+    expect(commitTests).toHaveBeenCalledWith('mock-token', mockPRContext, [
+      { path: 'e2e/app.spec.ts', content: '// written' },
+    ]);
+  });
+
+  it('commits no passing test whose code it does not have', async () => {
+    (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, autoCommit: true });
+    (generateAndRunTests as jest.Mock).mockResolvedValue({
+      testsPassed: 1,
+      tests: [{ filename: 'app.spec.ts', passed: true, duration: 1 }],
+    });
+    await executeRun();
+    expect(commitTests).toHaveBeenCalledWith('mock-token', mockPRContext, []);
+    expect(core.warning).toHaveBeenCalledWith('No code to commit for app.spec.ts');
   });
 
   it('should handle errors gracefully', async () => {

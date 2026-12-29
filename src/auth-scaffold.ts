@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { assertStaysInRepo } from './safe-paths';
 import { GeneratedTest } from './types';
 
 /**
@@ -145,6 +146,7 @@ export interface AuthScaffoldResult {
  * Write the setup file into the test dir — unless the repo already has one.
  * The committed file is the customer's ("this file is yours"): a re-run must
  * never overwrite their edits (a hardened credentials guard, custom locators).
+ * Throws when a link would take the file out of the repository.
  */
 export function writeAuthScaffold(
   workDir: string,
@@ -155,6 +157,7 @@ export function writeAuthScaffold(
   if (fs.existsSync(filePath)) {
     return { path: filePath, created: false };
   }
+  assertStaysInRepo(workDir, filePath);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, authSetupSource(loginPath), 'utf-8');
   return { path: filePath, created: true };

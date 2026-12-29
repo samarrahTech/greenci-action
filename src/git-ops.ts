@@ -1,6 +1,5 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
-import * as fs from 'fs';
 import * as path from 'path';
 import { PRContext } from './types';
 import { gitBlobSha } from './dev-dependency';
@@ -24,14 +23,17 @@ export function forkCommitSkip(prContext: PRContext): string | undefined {
   return 'The tests were not committed: this pull request comes from a fork, and GreenCI commits only to branches of this repository.';
 }
 
-/** Commits the files, as they are on disk, on top of the pull request's branch. */
+/**
+ * Commits the files on top of the pull request's branch. As everywhere in this
+ * file, the content comes from the caller: the specs have run by now, and could
+ * have changed what is on disk or put a link there.
+ */
 export async function commitTests(
   token: string,
   prContext: PRContext,
-  testFiles: string[],
-  workDir: string
+  files: FileToCommit[]
 ): Promise<string[]> {
-  if (testFiles.length === 0) {
+  if (files.length === 0) {
     core.info('No test files to commit');
     return [];
   }
@@ -40,18 +42,6 @@ export async function commitTests(
   if (skip) {
     core.warning(skip);
     return [];
-  }
-
-  const files: FileToCommit[] = [];
-  for (const filePath of testFiles) {
-    if (!fs.existsSync(filePath)) {
-      core.warning(`Test file not found, skipping: ${filePath}`);
-      continue;
-    }
-    files.push({
-      path: path.relative(workDir, filePath),
-      content: fs.readFileSync(filePath, 'utf-8'),
-    });
   }
 
   const octokit = github.getOctokit(token);
@@ -63,8 +53,7 @@ export async function commitTests(
  * Commits only the files that the pull request's branch does not have, and
  * returns the paths of the others as `existing`. The check reads the commit
  * that the new one is built on, and the ref moves only forward, so a file pushed
- * while the run was going is not replaced. The content comes from the caller:
- * the specs have run by now, and could have changed what is on disk.
+ * while the run was going is not replaced.
  */
 export async function commitNewFiles(
   token: string,
@@ -98,6 +87,25 @@ async function branchHead(octokit: Octokit, prContext: PRContext): Promise<strin
   return data.object.sha;
 }
 
+async function treeOf(octokit: Octokit, owner: string, repo: string, files: FileToCommit[]) {
+  const items: { path: string; mode: '100644'; type: 'blob'; sha: string }[] = [];
+  for (const file of files) {
+    const { data: blob } = await octokit.rest.git.createBlob({
+      owner,
+      repo,
+      content: file.content,
+      encoding: 'utf-8',
+    });
+    items.push({
+      path: file.path.split(path.sep).join('/'),
+      mode: '100644',
+      type: 'blob',
+      sha: blob.sha,
+    });
+  }
+  return items;
+}
+
 async function commitOnto(
   octokit: Octokit,
   prContext: PRContext,
@@ -108,27 +116,11 @@ async function commitOnto(
   const { owner, repo } = prContext;
   const { data: commit } = await octokit.rest.git.getCommit({ owner, repo, commit_sha: parent });
 
-  const treeItems: { path: string; mode: '100644'; type: 'blob'; sha: string }[] = [];
-  for (const file of files) {
-    const { data: blob } = await octokit.rest.git.createBlob({
-      owner,
-      repo,
-      content: file.content,
-      encoding: 'utf-8',
-    });
-    treeItems.push({
-      path: file.path.split(path.sep).join('/'),
-      mode: '100644',
-      type: 'blob',
-      sha: blob.sha,
-    });
-  }
-
   const { data: tree } = await octokit.rest.git.createTree({
     owner,
     repo,
     base_tree: commit.tree.sha,
-    tree: treeItems,
+    tree: await treeOf(octokit, owner, repo, files),
   });
   const { data: newCommit } = await octokit.rest.git.createCommit({
     owner,
@@ -224,10 +216,11 @@ export async function createBootstrapPR(
   token: string,
   owner: string,
   repo: string,
-  testFiles: string[],
-  workDir: string,
+  files: FileToCommit[],
   prBody: string
 ): Promise<{ prUrl: string; committedFiles: string[] }> {
+  if (files.length === 0) throw new Error('Bootstrap produced no committable test files');
+
   const octokit = github.getOctokit(token);
 
   const { data: repoInfo } = await octokit.rest.repos.get({ owner, repo });
@@ -252,35 +245,11 @@ export async function createBootstrapPR(
     sha: baseRef.object.sha,
   });
 
-  const treeItems: { path: string; mode: '100644'; type: 'blob'; sha: string }[] = [];
-  const committedFiles: string[] = [];
-
-  for (const filePath of testFiles) {
-    if (!fs.existsSync(filePath)) {
-      core.warning(`Test file not found, skipping: ${filePath}`);
-      continue;
-    }
-    const content = fs.readFileSync(filePath, 'utf-8');
-    const relativePath = path.relative(workDir, filePath);
-    const { data: blob } = await octokit.rest.git.createBlob({
-      owner,
-      repo,
-      content,
-      encoding: 'utf-8',
-    });
-    treeItems.push({ path: relativePath, mode: '100644', type: 'blob', sha: blob.sha });
-    committedFiles.push(relativePath);
-  }
-
-  if (treeItems.length === 0) {
-    throw new Error('Bootstrap produced no committable test files');
-  }
-
   const { data: tree } = await octokit.rest.git.createTree({
     owner,
     repo,
     base_tree: baseCommit.tree.sha,
-    tree: treeItems,
+    tree: await treeOf(octokit, owner, repo, files),
   });
   const { data: newCommit } = await octokit.rest.git.createCommit({
     owner,
@@ -321,5 +290,5 @@ export async function createBootstrapPR(
   }
 
   core.info(`Opened bootstrap PR #${pr.number}: ${pr.html_url}`);
-  return { prUrl: pr.html_url, committedFiles };
+  return { prUrl: pr.html_url, committedFiles: files.map((f) => f.path) };
 }

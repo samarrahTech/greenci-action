@@ -92,6 +92,7 @@ describe('savePlaywrightDevDependency', () => {
         PKG
       );
       expect(outcome.files.find((f) => f.path.endsWith(lockfile))!.before.toString()).toBe(was);
+      for (const f of outcome.files) expect(f.after).toEqual(fs.readFileSync(f.path));
     }
   );
 
@@ -139,7 +140,13 @@ describe('savePlaywrightDevDependency', () => {
   it('restoreFiles puts back what a caller decided not to commit', () => {
     const { restoreFiles } = jest.requireActual('../src/dev-dependency');
     write('package.json', 'changed');
-    restoreFiles([{ path: path.join(workDir, 'package.json'), before: Buffer.from(PKG) }]);
+    restoreFiles([
+      {
+        path: path.join(workDir, 'package.json'),
+        before: Buffer.from(PKG),
+        after: Buffer.from(''),
+      },
+    ]);
     expect(read('package.json')).toBe(PKG);
   });
 

@@ -3,7 +3,13 @@ import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ActionConfig, GeneratedTest, TestResult } from './types';
-import { resolveTestPath, assertSafeToWrite, isInsideRoot, ALLOWED_SUFFIX } from './safe-paths';
+import {
+  resolveTestPath,
+  assertSafeToWrite,
+  assertStaysInRepo,
+  isInsideRoot,
+  ALLOWED_SUFFIX,
+} from './safe-paths';
 import type { RenamedTest } from './existing-tests';
 import { buildTestEnv } from './test-env';
 import { cut } from './text';
@@ -250,7 +256,8 @@ export function ensureBaseUrlOverride(workDir: string, config: ActionConfig): st
  * Without a Playwright config, relative page.goto('/...') calls fail because
  * there is no baseURL. If the repo has no config, write a minimal one so the
  * generated tests run. Returns the source it wrote (callers show it to the
- * customer or commit it), or null when the repo already had a config.
+ * customer or commit it), or null when the repo already had a config or a link
+ * would take the file out of the repository.
  *
  * `devServer`: pass `detectDevServer(workDir)` when the file is for the
  * customer (bootstrap); `undefined` for a run-only config nobody will see.
@@ -265,7 +272,17 @@ export function ensurePlaywrightConfig(
   if (findPlaywrightConfig(workDir)) return null;
 
   const config = playwrightConfigSource({ baseUrl, testDir, withAuthSetup, devServer });
-  fs.writeFileSync(path.join(workDir, 'playwright.config.ts'), config, 'utf-8');
+  const file = path.join(workDir, 'playwright.config.ts');
+  try {
+    assertStaysInRepo(workDir, file);
+  } catch (err) {
+    core.warning(
+      `No Playwright config was written: ${err instanceof Error ? err.message : String(err)}. ` +
+        `Tests run without ${baseUrl} as their base URL`
+    );
+    return null;
+  }
+  fs.writeFileSync(file, config, 'utf-8');
   core.info(
     `⚙️ No Playwright config found — wrote a minimal playwright.config.ts (baseURL: ${baseUrl}` +
       (devServer
@@ -591,13 +608,12 @@ export async function writeTests(
     const filePath = resolved.absolute;
     const dir = path.dirname(filePath);
 
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-
-    // Filesystem-level containment, after mkdir so the parent chain is real.
+    // Filesystem-level containment: before mkdir, which follows links too, and
+    // after it, when the parent chain is real.
     // See safe-paths.ts: the lexical check alone is symlink-blind.
     try {
+      assertStaysInRepo(workDir, dir);
+      fs.mkdirSync(dir, { recursive: true });
       assertSafeToWrite(path.resolve(workDir, testDir), filePath);
     } catch (err) {
       core.warning(err instanceof Error ? err.message : String(err));

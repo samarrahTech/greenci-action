@@ -12,6 +12,8 @@ export interface ChangedFile {
   path: string;
   /** Content before the change. */
   before: Buffer;
+  /** Content after it: what to commit. */
+  after: Buffer;
 }
 
 export type DependencyOutcome =
@@ -277,9 +279,11 @@ export async function savePlaywrightDevDependency(workDir: string): Promise<Depe
       );
   }
 
-  const files = committable
-    .filter(differs)
-    .map((f) => ({ path: path.join(workDir, f), before: before.get(f) as Buffer }));
+  const files = committable.filter(differs).map((f) => ({
+    path: path.join(workDir, f),
+    before: before.get(f) as Buffer,
+    after: now(f) as Buffer,
+  }));
   core.info(
     `📦 Added ${PACKAGE}@${version} to devDependencies with ${route.tool} (${committable.join(', ')})`
   );
