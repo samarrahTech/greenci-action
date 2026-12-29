@@ -701,7 +701,8 @@ function lastNavigation(testSource: string | undefined): string | undefined {
  * output model-written code can also print to, so only an error-context.md
  * inside the repo or this run's output folder is read. What leaves the runner is its snapshot section
  * and, when the test source shows one, the target of the test's last
- * page.goto before the failing line (see lastNavigation), without passwords.
+ * page.goto before the failing line (see lastNavigation). Passwords are taken
+ * out of the snapshot, not out of what the test source says.
  * The result is at most MAX_PAGE_SNAPSHOT characters.
  */
 export function readPageSnapshot(

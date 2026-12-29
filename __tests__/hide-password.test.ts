@@ -55,7 +55,31 @@ describe('hideTestPassword (GC-609)', () => {
       `/?q=${encodeURIComponent(JSON.stringify({ p: odd }))}`,
       '/?q=%7B%22p%22%3A%22***%22%7D',
     ],
-    ['word in a pattern', 'sunshine', 'pattern: /sunshine/', 'pattern: /***/'],
+    [
+      'word in a pattern',
+      'sunshine',
+      'pattern: /sunshine/i getByText(/sunshine/) { name: /sunshine/gi })',
+      'pattern: /***/i getByText(/***/) { name: /***/gi })',
+    ],
+    [
+      'as JSON in a quoted string',
+      `a"b\\c'd e`,
+      JSON.stringify(JSON.stringify({ p: `a"b\\c'd e` })),
+      '"{\\"p\\":\\"***\\"}"',
+    ],
+    ['cut with three dots', 'S3cretPassw0rd', 'text: S3cretPa... S3c...', 'text: *** S3c...'],
+    [
+      'cut inside a character',
+      'S3cret"abcd',
+      '?p=S3cret%2… "S3cret\\… S3cret%…',
+      '?p=*** "*** ***',
+    ],
+    ['with dots in it', 'S3cret...abc', 'S3cret...abc S3cret...', '*** ***'],
+    ['escaped for a pattern', "My'S-pw 9", '/\\x4dy\\x27S\\x2dpw\\x209/', '/***/'],
+    ['plus in a pattern', 'a+b-cd1e', '/a\\+b-cd1e/', '/***/'],
+    ['only apostrophes', "''''x", `${"'".repeat(100)} ${"'".repeat(8)}x`, `${"'".repeat(100)} ***`],
+    ['plus and space', 'a + + + b-c', `a${'+'.repeat(1000)} a+%2B+b-c`, `a${'+'.repeat(1000)} ***`],
+    ['very long', 'aB3$'.repeat(2000), `x ${'aB3$'.repeat(2000)} y`, 'x *** y'],
     ['with white space collapsed', 'Horse9  staple', 'Horse9 staple', '***'],
     [
       'cut by Playwright',
@@ -99,10 +123,10 @@ describe('hideTestPassword (GC-609)', () => {
   it.each(['Error', 'tests', 'found', 'net', 'e2e-tests', 'greenci9'])(
     'keeps what the action reads in the output with the password %s',
     (pw) => {
-      const text = `Error: No tests found\nnet::ERR_CONNECTION_REFUSED at http://localhost:3000/\n    Error Context: ../greenci9-x/e2e-tests/error-context.md`;
+      const text = `  Error: No tests found\nnet::ERR_CONNECTION_REFUSED at http://localhost:3000/\n    Error Context: ../greenci9-x/e2e-tests/error-context.md`;
       const shown = hide(text, pw);
       expect(shown).toContain(
-        'No tests found\nnet::ERR_CONNECTION_REFUSED at http://localhost:3000/'
+        '  Error: No tests found\nnet::ERR_CONNECTION_REFUSED at http://localhost:3000/'
       );
       expect(shown).toContain('    Error Context: ../greenci9-x/e2e-tests/error-context.md');
     }
@@ -111,6 +135,21 @@ describe('hideTestPassword (GC-609)', () => {
   it('keeps the address and longer words of a URL', () => {
     const text = 'http://test.app/latest/testing';
     expect(hide(text, 'test')).toBe(text);
+  });
+
+  it('hides the Base64 of an HTTP sign-in, and leaves other text after "basic"', () => {
+    const code = Buffer.from('u@x.co:S3cretPassw0rd').toString('base64');
+    expect(hide(`authorization: Basic ${code}\nUse basic authentication`, 'S3cretPassw0rd')).toBe(
+      'authorization: Basic ***\nUse basic authentication'
+    );
+  });
+
+  it('takes no long time on large output', () => {
+    const text = `${'\\'.repeat(2e5)}${'\r'.repeat(2e5)}${"'".repeat(2e5)}${'a b+ '.repeat(1e5)}`;
+    const started = Date.now();
+    for (const pw of ['\\'.repeat(60) + 'x', "'".repeat(40) + 'x', 'a + + + bx1', 'sunshine'])
+      hide(text, pw);
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   it('finds a mixed password inside other text', () => {
@@ -135,8 +174,16 @@ describe('hidePasswordFields (GC-609)', () => {
 - textbox "Password" [ref=e5]
 - textbox "Email" [ref=e6]: a@b.co
 - spinbutton "Password": other-7
+- slider "Password": "7"
+- listbox "Password":
+  - option "other-14"
+- combobox "Password":
+  - option "other-10" [selected]
+  - 'button "one: other-11"'
 - textbox "Password" [ref=e8]:
   - paragraph [ref=e9]: other-8
+  - link "other-12":
+    - /url: other-13
 - group:
   - textbox "Password": other-6
   - text: Forgot it?
@@ -153,8 +200,13 @@ describe('hidePasswordFields (GC-609)', () => {
 - textbox "Password" [ref=e5]
 - textbox "Email" [ref=e6]: a@b.co
 - spinbutton "Password": ***
+- slider "Password": ***
+- listbox "Password":
+  - text: ***
+- combobox "Password":
+  - text: ***
 - textbox "Password" [ref=e8]:
-  - paragraph [ref=e9]: ***
+  - text: ***
 - group:
   - textbox "Password": ***
   - text: Forgot it?
