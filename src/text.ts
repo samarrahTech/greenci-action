@@ -18,20 +18,21 @@ function shortenTicks(text: string): string {
  * through shortenTicks() first.
  */
 function delimiter(text: string, min: number): string {
-  const runs = (text.match(/`+/g) ?? []).map((run) => run.length);
-  return '`'.repeat(Math.max(min, ...runs.map((length) => length + 1)));
+  let length = min;
+  for (const run of text.match(/`+/g) ?? []) length = Math.max(length, run.length + 1);
+  return '`'.repeat(length);
 }
 
-/** One-line code span: markdown, HTML and mentions inside it render as text. */
+/** One-line code span of at most 2,000 characters: markdown, HTML and mentions inside it render as text. */
 export function inertText(text: string): string {
-  const line = shortenTicks(text.replace(/[\r\n]+/g, ' ').trim()) || '(none)';
+  const line = cut(shortenTicks(text.replace(/[\r\n]+/g, ' ').trim()), 2000) || '(none)';
   const ticks = delimiter(line, 1);
   // A backtick at the edge would join the delimiter; GitHub drops one space at both ends.
   const pad = /^`|`$/.test(line) ? ' ' : '';
   return ticks + pad + line + pad + ticks;
 }
 
-/** A code block that shows the text as it is. */
+/** A code block that the text cannot close. */
 export function codeBlock(text: string, indent = ''): string {
   const content = shortenTicks(text);
   const fence = delimiter(content, 3);

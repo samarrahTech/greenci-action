@@ -36398,9 +36398,9 @@ function hasConvertedSpec(file) {
 function isExisting(file) {
     return file.status === 'skipped';
 }
-/** A path as a code span, also inside a table cell. A pull request chooses its file names. */
-function codeSpan(p) {
-    return (0, text_1.inertText)(p).replace(/\|/g, '\\|');
+/** A table cell; elsewhere the backslash would show. */
+function cell(text) {
+    return text.replace(/\|/g, '\\|');
 }
 function buildMigrationReportBody(report) {
     const duration = (report.duration / 1000).toFixed(1);
@@ -36439,7 +36439,7 @@ function buildMigrationReportBody(report) {
                     ? noteText(file, file.notes[0])
                     : '-';
             const ran = runLabel(file.run);
-            body += `| ${codeSpan(file.source)} | ${codeSpan(file.target)} | ${statusIcon} ${file.status} | ${confidence} | ${ran} | ${notes} |\n`;
+            body += `| ${cell((0, text_1.inertText)(file.source))} | ${cell((0, text_1.inertText)(file.target))} | ${statusIcon} ${file.status} | ${confidence} | ${ran} | ${cell(notes)} |\n`;
         }
         body += '\n';
     }
@@ -36454,7 +36454,7 @@ function buildMigrationReportBody(report) {
                 : clearedByHeal(file)
                     ? '; the conversion was flagged for review, and the healed code has no TODO or Cypress call left'
                     : '; still needs the manual review listed below';
-            body += `- ${codeSpan(file.target)} (${attemptsText(file.run)}${flagged})\n`;
+            body += `- ${(0, text_1.inertText)(file.target)} (${attemptsText(file.run)}${flagged})\n`;
         }
         body += '\n';
     }
@@ -36463,7 +36463,7 @@ function buildMigrationReportBody(report) {
         body += `### 🚨 Possible App Bugs\n\n`;
         body += `These fail in a way the self-healer judged a likely bug in the app, not in the test, so it did not change them. ${fate}:\n\n`;
         for (const file of bugs) {
-            body += `- ${codeSpan(file.target)}\n`;
+            body += `- ${(0, text_1.inertText)(file.target)}\n`;
             if (file.run?.reasoning)
                 body += (0, text_1.detailsBlock)('Why', file.run.reasoning);
             if (file.run?.error)
@@ -36477,7 +36477,7 @@ function buildMigrationReportBody(report) {
         body += `These failed when run and were not healed. ${fate}; fix them before relying on them:\n\n`;
         for (const file of failing) {
             const tried = file.run?.attempts ? ` (${attemptsText(file.run)})` : '';
-            body += `- ${codeSpan(file.target)}${tried}\n`;
+            body += `- ${(0, text_1.inertText)(file.target)}${tried}\n`;
             if (file.run?.error)
                 body += (0, text_1.detailsBlock)('Error', file.run.error);
         }
@@ -36488,7 +36488,7 @@ function buildMigrationReportBody(report) {
         body += `### ⏸️ Converted Specs Not Run\n\n`;
         body += `Nothing answered at the app, so these were not checked or healed. ${fate}:\n\n`;
         for (const file of notRun) {
-            body += `- ${codeSpan(file.target)}\n`;
+            body += `- ${(0, text_1.inertText)(file.target)}\n`;
             if (file.run?.error)
                 body += (0, text_1.detailsBlock)('Error', file.run.error);
         }
@@ -36502,7 +36502,7 @@ function buildMigrationReportBody(report) {
     if (reviewFiles.length + existingToReview.length > 0) {
         body += `### ⚠️ Items Needing Manual Review\n\n`;
         for (const file of [...reviewFiles, ...existingToReview]) {
-            body += `- **${codeSpan(file.target)}**\n`;
+            body += `- **${(0, text_1.inertText)(file.target)}**\n`;
             for (const note of isExisting(file) ? (0, playwright_converter_1.leftovers)(file.code).notes : file.notes) {
                 body += `  - ${note}\n`;
             }
@@ -36514,7 +36514,7 @@ function buildMigrationReportBody(report) {
         body += `A file was already at each of these paths: one you wrote, or one an earlier run converted. GreenCI did not change it, also when its Cypress test has changed since, and ran it if this run's checkout has it. To convert a test again, delete its Playwright file and run the migration again:\n\n`;
         for (const file of skipped) {
             const result = file.run ? runLabel(file.run) : file.notes[0];
-            body += `- ${codeSpan(file.target)} (from ${codeSpan(file.source)}): ${result}\n`;
+            body += `- ${(0, text_1.inertText)(file.target)} (from ${(0, text_1.inertText)(file.source)}): ${result}\n`;
             if (file.run?.error)
                 body += (0, text_1.detailsBlock)('Error', file.run.error);
         }
@@ -36525,7 +36525,7 @@ function buildMigrationReportBody(report) {
     if (failedFiles.length > 0) {
         body += `### ❌ Failed Conversions\n\n`;
         for (const file of failedFiles) {
-            body += `- **${codeSpan(file.source)}**: ${noteText(file, file.notes.join('; '))}\n`;
+            body += `- **${(0, text_1.inertText)(file.source)}**: ${noteText(file, file.notes.join('; '))}\n`;
         }
         body += '\n';
     }
@@ -36550,7 +36550,7 @@ function clearedByHeal(file) {
 }
 /** A failure's note holds error text, which can quote a file name. */
 function noteText(file, note) {
-    return file.status === 'failed' ? codeSpan(note) : note;
+    return file.status === 'failed' ? (0, text_1.inertText)(note) : note;
 }
 function runLabel(run) {
     switch (run?.outcome) {
@@ -40704,18 +40704,20 @@ function shortenTicks(text) {
  * through shortenTicks() first.
  */
 function delimiter(text, min) {
-    const runs = (text.match(/`+/g) ?? []).map((run) => run.length);
-    return '`'.repeat(Math.max(min, ...runs.map((length) => length + 1)));
+    let length = min;
+    for (const run of text.match(/`+/g) ?? [])
+        length = Math.max(length, run.length + 1);
+    return '`'.repeat(length);
 }
-/** One-line code span: markdown, HTML and mentions inside it render as text. */
+/** One-line code span of at most 2,000 characters: markdown, HTML and mentions inside it render as text. */
 function inertText(text) {
-    const line = shortenTicks(text.replace(/[\r\n]+/g, ' ').trim()) || '(none)';
+    const line = cut(shortenTicks(text.replace(/[\r\n]+/g, ' ').trim()), 2000) || '(none)';
     const ticks = delimiter(line, 1);
     // A backtick at the edge would join the delimiter; GitHub drops one space at both ends.
     const pad = /^`|`$/.test(line) ? ' ' : '';
     return ticks + pad + line + pad + ticks;
 }
-/** A code block that shows the text as it is. */
+/** A code block that the text cannot close. */
 function codeBlock(text, indent = '') {
     const content = shortenTicks(text);
     const fence = delimiter(content, 3);

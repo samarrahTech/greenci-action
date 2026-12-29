@@ -331,7 +331,12 @@ describe('buildMigrationReportBody', () => {
       ],
     });
     expect(body).not.toMatch(/^## Approved/m);
-    expect(body).toContain('``a` ## Approved \\| @org/team.cy.ts``');
+    const row = '``a` ## Approved \\| @org/team.cy.ts``';
+    expect(body).toContain(`| ${row} | ${row} |`);
+    expect(body).toContain('``Conversion error: a` ## Approved \\| @org/team.cy.ts`` |\n');
+    expect(body).toContain(
+      '- **``a` ## Approved | @org/team.cy.ts``**: ``Conversion error: a` ## Ap'
+    );
     expect(body).toContain('  x\n  @org/team\n');
   });
 });
