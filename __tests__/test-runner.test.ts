@@ -941,7 +941,7 @@ describe('base-url override for repos with their own Playwright config', () => {
 
   it('wraps the repo config and passes it to Playwright when base-url is set', async () => {
     files('playwright.config.ts');
-    await runPlaywrightFile('a.spec.ts', 'out', '/work', preview, {});
+    await runPlaywrightFile('a.spec.ts', '/work', preview, {});
     expect(mockWriteFileSync).toHaveBeenCalledWith(
       '/work/playwright.greenci.config.ts',
       expect.stringContaining("from './playwright.config'"),
@@ -960,13 +960,7 @@ describe('base-url override for repos with their own Playwright config', () => {
 
   it('leaves the repo config in charge when base-url was not set', async () => {
     files('playwright.config.ts');
-    await runPlaywrightFile(
-      'a.spec.ts',
-      'out',
-      '/work',
-      { ...mockConfig, baseUrlExplicit: false },
-      {}
-    );
+    await runPlaywrightFile('a.spec.ts', '/work', { ...mockConfig, baseUrlExplicit: false }, {});
     expect(mockWriteFileSync).not.toHaveBeenCalled();
     expect((exec.exec as jest.Mock).mock.calls[0][1]).toEqual([
       'playwright',
@@ -1025,7 +1019,7 @@ describe('base-url override for repos with their own Playwright config', () => {
     mockWriteFileSync.mockImplementation(() => {
       throw new Error('EROFS: read-only file system');
     });
-    await runPlaywrightFile('a.spec.ts', 'out', '/work', preview, {});
+    await runPlaywrightFile('a.spec.ts', '/work', preview, {});
     expect((exec.exec as jest.Mock).mock.calls[0][1]).toEqual([
       'playwright',
       'test',

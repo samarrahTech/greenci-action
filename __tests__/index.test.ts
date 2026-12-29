@@ -22,9 +22,6 @@ jest.mock('../src/requirements');
 import { getConfig } from '../src/config';
 import { getPRContext, getChangedFiles, filterTestableFiles } from '../src/diff-parser';
 import { buildChangeContext } from '../src/context-builder';
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
 import { createLLMClient } from '../src/llm-client';
 import { generateAndRunTests, runExistingSuite } from '../src/test-generator';
 import { commitNewFiles, commitTests, forkCommitSkip } from '../src/git-ops';
@@ -33,6 +30,9 @@ import { runMigration, buildMigrationReportBody, countByStatus } from '../src/mi
 import { runBootstrap } from '../src/bootstrap-runner';
 import { runConvertedSpecs } from '../src/migration-verifier';
 import { uploadTraces } from '../src/trace-uploader';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { buildRequirements, readBaseRequirementsFile } from '../src/requirements';
 
 const mockConfig = {
@@ -62,7 +62,18 @@ const mockPRContext = {
 };
 
 describe('index (run)', () => {
+  // A run empties test-results/greenci in its workspace: never in this checkout.
+  const workspace = process.env.GITHUB_WORKSPACE;
+  let work: string;
+  afterEach(() => {
+    if (workspace === undefined) delete process.env.GITHUB_WORKSPACE;
+    else process.env.GITHUB_WORKSPACE = workspace;
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
   beforeEach(() => {
+    work = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-index-'));
+    process.env.GITHUB_WORKSPACE = work;
     jest.clearAllMocks();
     (core.getInput as jest.Mock).mockImplementation((name: string) => {
       if (name === 'github-token') return 'mock-token';
@@ -177,7 +188,7 @@ describe('index (run)', () => {
     await executeRun();
     expect(uploadTraces).toHaveBeenCalledWith(
       expect.stringMatching(/test-results.greenci$/),
-      expect.stringMatching(/e2e$/),
+      [],
       'https://api.greenci.ai',
       'mock-key',
       'p1',
@@ -188,17 +199,8 @@ describe('index (run)', () => {
 
   it('uploads nothing when the trace folder cannot be cleared', async () => {
     (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, projectId: 'p1' });
-    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-index-'));
     fs.symlinkSync(os.tmpdir(), path.join(work, 'test-results'));
-    const before = process.env.GITHUB_WORKSPACE;
-    process.env.GITHUB_WORKSPACE = work;
-    try {
-      await executeRun();
-    } finally {
-      if (before === undefined) delete process.env.GITHUB_WORKSPACE;
-      else process.env.GITHUB_WORKSPACE = before;
-      fs.rmSync(work, { recursive: true });
-    }
+    await executeRun();
     expect(generateAndRunTests).toHaveBeenCalled();
     expect(uploadTraces).not.toHaveBeenCalled();
     expect(core.warning).toHaveBeenCalledWith(

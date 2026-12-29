@@ -1,15 +1,10 @@
 import * as core from '@actions/core';
 import * as exec from '@actions/exec';
-import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import {
-  SPEC_RESULTS_DIR,
-  clearSpecResults,
-  ensureAuthSession,
-  runTests,
-} from '../src/test-runner';
+import { SPEC_RESULTS_DIR, specTraces, startSpecTraces } from '../src/spec-traces';
+import { ensureAuthSession, runTests } from '../src/test-runner';
 import { uploadTraces } from '../src/trace-uploader';
 import type { ActionConfig } from '../src/types';
 
@@ -30,64 +25,130 @@ const spec = (filename: string) => ({
   confidence: 1,
 });
 
+/** One test in the report of the stand-in for Playwright. */
+interface Ran {
+  /** The file that was loaded; default: the spec. */
+  file?: string;
+  status?: 'expected' | 'unexpected' | 'flaky' | 'skipped';
+  folder?: string;
+  /** Default: trace.zip in the folder. */
+  attached?: string;
+  name?: string;
+  nested?: boolean;
+}
+
 describe('traces of a run with several specs (GC-595)', () => {
   let work: string;
+  let realWork: string;
   const uploaded = () =>
     (global.fetch as jest.Mock).mock.calls.map(([, init]) => JSON.parse(init.body).test_filename);
-  const upload = () =>
-    uploadTraces(
-      path.join(work, SPEC_RESULTS_DIR),
-      path.join(work, 'e2e'),
-      'https://api.test',
-      'k',
-      'p1',
-      'r1'
-    );
-  const put = (...parts: string[]) => write('zip', ...parts);
-  const write = (content: string, ...parts: string[]) => {
+  const upload = (files = specTraces() ?? []) =>
+    uploadTraces(path.join(work, SPEC_RESULTS_DIR), files, 'https://api.test', 'k', 'p1', 'r1');
+  const put = (...parts: string[]) => {
     const file = path.join(work, ...parts);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, content);
+    fs.writeFileSync(file, 'zip');
+    return file;
   };
 
-  /** Like Playwright: empties its output folder on start, then leaves a trace per failure. */
-  const playwright = (exitCode: number) =>
-    (exec.exec as jest.Mock).mockImplementation(async (_cmd: string, args: string[]) => {
-      const output = args.find((a) => a.startsWith('--output='))?.slice('--output='.length);
-      const dir = path.join(work, output ?? 'test-results');
-      fs.rmSync(dir, { recursive: true, force: true });
-      if (exitCode !== 0) put(output ?? 'test-results', 'fails-chromium', 'trace.zip');
-      return exitCode;
-    });
+  /** Like Playwright: empties its output folder on start, then leaves traces and a report. */
+  const playwright = (...tests: Ran[]) =>
+    (exec.exec as jest.Mock).mockImplementation(
+      async (_cmd: string, args: string[], { env }: { env: Record<string, string> }) => {
+        const output = args.find((a) => a.startsWith('--output='))?.slice('--output='.length);
+        const dir = output ?? 'test-results';
+        fs.rmSync(path.join(work, dir), { recursive: true, force: true });
+        const suites = tests.map((ran) => {
+          const trace = put(dir, ran.folder ?? 'fails-chromium', ran.attached ?? 'trace.zip');
+          const file = ran.file ?? path.relative(SPEC_RESULTS_DIR, dir);
+          const attachments = [
+            { name: ran.name ?? 'trace', path: fs.realpathSync(trace) },
+            { name: 'log' },
+          ];
+          const status = ran.status ?? 'unexpected';
+          const suite = { file, specs: [{ tests: [{ status, results: [{ attachments }] }] }] };
+          return ran.nested ? { file, suites: [suite] } : suite;
+        });
+        if (args.includes('--reporter=line,json')) {
+          const rootDir = fs.realpathSync(path.join(work, 'e2e'));
+          const report = JSON.stringify({ config: { rootDir }, suites });
+          expect(env.PLAYWRIGHT_JSON_OUTPUT_NAME).toBe(env.PLAYWRIGHT_JSON_OUTPUT_FILE);
+          fs.writeFileSync(env.PLAYWRIGHT_JSON_OUTPUT_FILE, report);
+        }
+        return tests.some(({ status }) => (status ?? 'unexpected') === 'unexpected') ? 1 : 0;
+      }
+    );
+  const lastRun = () => (exec.exec as jest.Mock).mock.calls.at(-1);
 
   beforeEach(() => {
     jest.clearAllMocks();
-    work = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-traces-'));
+    // Playwright reports real paths, the workspace can be known by a link.
+    realWork = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-traces-')));
+    work = `${realWork}-link`;
+    fs.symlinkSync(realWork, work);
     global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 201 });
+    for (const name of ['a.spec.ts', 'admin/a.spec.ts', 'login.setup.spec.ts']) put('e2e', name);
+    startSpecTraces(work, config);
   });
-  afterEach(() => fs.rmSync(work, { recursive: true, force: true }));
+  afterEach(() => {
+    fs.unlinkSync(work);
+    fs.rmSync(realWork, { recursive: true, force: true });
+  });
 
   it('uploads the traces of every failing spec, named after it', async () => {
-    playwright(1);
+    playwright({}, { folder: 'fails-chromium-retry1', nested: true });
     await runTests([spec('a.spec.ts'), spec('admin/a.spec.ts')], config, work);
     await upload();
-    expect(uploaded().sort()).toEqual([
+    expect(uploaded()).toEqual([
       path.join('a.spec.ts', 'fails-chromium', 'trace.zip'),
+      path.join('a.spec.ts', 'fails-chromium-retry1', 'trace.zip'),
       path.join('admin', 'a.spec.ts', 'fails-chromium', 'trace.zip'),
+      path.join('admin', 'a.spec.ts', 'fails-chromium-retry1', 'trace.zip'),
     ]);
   });
 
   it('keeps no trace of a spec that passes when it runs again', async () => {
-    playwright(1);
+    playwright({});
     await runTests([spec('a.spec.ts')], config, work);
-    playwright(0);
+    playwright({ status: 'expected' });
     await runTests([spec('a.spec.ts')], config, work);
-    await upload();
-    expect(global.fetch).not.toHaveBeenCalled();
+    expect(specTraces()).toEqual([]);
   });
 
-  it('never uploads a sign-in: not its own run, and not as a dependency of a spec', async () => {
-    playwright(1);
+  it('takes the trace of a flaky test, and none of a passing or skipped one', async () => {
+    playwright(
+      { status: 'flaky', folder: 'flaky' },
+      { status: 'expected', folder: 'ok' },
+      { status: 'skipped', folder: 'skipped' }
+    );
+    await runTests([spec('a.spec.ts')], config, work);
+    await upload();
+    expect(uploaded()).toEqual([path.join('a.spec.ts', 'flaky', 'trace.zip')]);
+  });
+
+  it('never uploads a sign-in: not as a dependency of a spec, whatever its name', async () => {
+    playwright(
+      { file: 'auth.setup.ts', folder: '1' },
+      { file: 'global-login.ts', folder: '2' },
+      { file: path.join('admin', 'a.spec.ts'), folder: '3' }
+    );
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(specTraces()).toEqual([]);
+  });
+
+  it('never uploads a spec that is a setup file by its name', async () => {
+    playwright({});
+    await runTests([spec('login.setup.spec.ts')], config, work);
+    expect(specTraces()).toEqual([]);
+  });
+
+  it.each([
+    ['its own setup file', ['auth.setup.ts']],
+    ['a setup file elsewhere', []],
+  ])('runs the sign-in of %s in a folder of its own, and removes that', async (_label, setup) => {
+    for (const name of setup) put('e2e', name);
+    playwright({});
+    await runTests([spec('a.spec.ts')], config, work);
     process.env.TEST_USER_EMAIL = 'a@b.test';
     process.env.TEST_USER_PASSWORD = 'x';
     try {
@@ -96,77 +157,91 @@ describe('traces of a run with several specs (GC-595)', () => {
       delete process.env.TEST_USER_EMAIL;
       delete process.env.TEST_USER_PASSWORD;
     }
-    expect(exec.exec).toHaveBeenCalled();
-    put(SPEC_RESULTS_DIR, 'a.spec.ts', 'auth.setup.ts-authenticate-setup', 'trace.zip');
-    put(SPEC_RESULTS_DIR, 'a.spec.ts', 'admin-login.setup.js-sign-in-setup-retry1', 'trace.zip');
-    await upload();
-    expect(global.fetch).not.toHaveBeenCalled();
+    expect(lastRun()[1].join(' ')).toContain('greenci-sign-in');
+    expect(fs.readdirSync(path.join(work, 'test-results'))).toEqual(['greenci']);
+    expect(specTraces()).toHaveLength(1);
+    expect(fs.existsSync(specTraces()![0])).toBe(true);
   });
 
-  it('tells by the sources in it whose trace it is, when its folder name is shortened', async () => {
-    const source = (file: string, form: string) =>
-      form.replace('HASH', createHash('sha1').update(path.join(work, file)).digest('hex'));
-    const spec = path.join('admin', 'a.spec.ts');
-    const put = (name: string, content: string) =>
-      write(content, SPEC_RESULTS_DIR, spec, name, 'trace.zip');
-    put('admin-long-ba2d4-name-1', source('e2e/admin/a.spec.ts', 'src/HASH.ts'));
-    put('admin-long-ba2d4-name-2', source('e2e/admin/a.spec.ts', 'resources/src@HASH.txt'));
-    put('admin-long-ba2d4-name-3', source('e2e/auth.setup.ts', 'src/HASH.ts'));
-    put('global-login-4', source('e2e/global-login.ts', 'resources/src@HASH.txt'));
-    put('admin-long-ba2d4-name-5', 'no sources');
-    put('admin-short-6', 'no sources');
-    await upload();
-    expect(uploaded().map((name) => path.basename(path.dirname(name)).slice(-1))).toEqual([
-      '1',
-      '2',
-      '6',
-    ]);
-    expect(core.info).toHaveBeenCalledWith(expect.stringContaining('3 trace file(s) of setup'));
-  });
-
-  it.each(['real', 'link'])('knows the spec by its %s path', async (kind) => {
-    const real = path.join(work, 'real');
-    fs.mkdirSync(real);
-    fs.writeFileSync(path.join(real, 'a.spec.ts'), '');
-    fs.symlinkSync(real, path.join(work, 'link'));
-    const source = kind === 'real' ? fs.realpathSync.native(real) : path.join(work, kind);
-    const hash = createHash('sha1').update(path.join(source, 'a.spec.ts')).digest('hex');
-    write(`src/${hash}.ts`, SPEC_RESULTS_DIR, 'a.spec.ts', 'long-ba2d4-name', 'trace.zip');
-    await uploadTraces(
-      path.join(work, SPEC_RESULTS_DIR),
-      path.join(work, 'link'),
-      'x',
-      'k',
-      'p',
-      'r'
+  it('takes only trace files in the folder of the spec', async () => {
+    const outside = put('outside', 'trace.zip');
+    playwright(
+      { attached: 'customers.zip' },
+      { name: 'mine' },
+      {
+        attached: path.relative(path.join(work, SPEC_RESULTS_DIR, 'a.spec.ts', 'x'), outside),
+        folder: 'x',
+      }
     );
-    expect(uploaded()).toHaveLength(1);
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(specTraces()).toEqual([]);
+  });
+
+  it('uploads nothing of a run without a report, and removes the reports', async () => {
+    const before = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('greenci-report-'));
+    (exec.exec as jest.Mock).mockResolvedValue(1);
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(specTraces()).toEqual([]);
+    expect(core.info).toHaveBeenCalledWith(
+      expect.stringContaining('No readable Playwright report')
+    );
+    for (const report of ['{"suites": []', '{}', '{"config":{"rootDir":"/"},"suites":[null]}']) {
+      (exec.exec as jest.Mock).mockImplementation(async (_cmd, _args, { env }) => {
+        fs.writeFileSync(env.PLAYWRIGHT_JSON_OUTPUT_FILE, report);
+        return 0;
+      });
+      const [result] = await runTests([spec('a.spec.ts')], config, work);
+      expect(result.passed).toBe(true);
+      expect(specTraces()).toEqual([]);
+    }
+    (exec.exec as jest.Mock).mockRejectedValue(new Error('no npx'));
+    await runTests([spec('a.spec.ts')], config, work);
+    playwright({});
+    await runTests([spec('a.spec.ts')], config, work);
+    const after = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('greenci-report-'));
+    expect(after).toEqual(before);
+  });
+
+  it('keeps a line break in a file name out of the log', async () => {
+    await upload([put(SPEC_RESULTS_DIR, 'a\n::error::b.spec.ts', 'trace.zip')]);
+    const lines = (core.info as jest.Mock).mock.calls.map(([line]) => line);
+    expect(lines.join('')).toContain('a ::error::b.spec.ts');
+    expect(lines.filter((line) => line.includes('\n'))).toEqual([]);
   });
 
   it.each([{ projectId: undefined }, { apiKey: '' }])(
     'leaves the output folder of the repo alone without uploads (%j)',
     async (without) => {
-      playwright(1);
+      startSpecTraces(work, { ...config, ...without });
+      playwright({});
       await runTests([spec('a.spec.ts')], { ...config, ...without }, work);
-      const args: string[] = (exec.exec as jest.Mock).mock.calls[0][1];
+      const [, args, { env }] = lastRun();
+      expect(args).toContain('--reporter=line');
       expect(args.join(' ')).not.toContain('--output');
+      expect(env.PLAYWRIGHT_JSON_OUTPUT_FILE).toBeUndefined();
+      expect(specTraces()).toBeNull();
     }
   );
 
   it('clears traces of an earlier run, and only those', () => {
     put(SPEC_RESULTS_DIR, 'old.spec.ts', 'trace.zip');
     put('test-results', 'own', 'trace.zip');
-    clearSpecResults(work);
-    clearSpecResults(work);
+    startSpecTraces(work, config);
+    startSpecTraces(work, config);
     expect(fs.readdirSync(path.join(work, 'test-results'))).toEqual(['own']);
   });
 
-  it('refuses to clear through a link', () => {
+  it('refuses to clear or write through a link', async () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-outside-'));
     fs.mkdirSync(path.join(outside, 'greenci'));
     fs.symlinkSync(outside, path.join(work, 'test-results'));
-    expect(() => clearSpecResults(work)).toThrow('symbolic link');
+    startSpecTraces(work, config);
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('symbolic link'));
     expect(fs.existsSync(path.join(outside, 'greenci'))).toBe(true);
+    expect(specTraces()).toBeNull();
+    (exec.exec as jest.Mock).mockResolvedValue(0);
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(lastRun()[1].join(' ')).not.toContain('--output');
     fs.rmSync(outside, { recursive: true });
   });
 
@@ -176,8 +251,9 @@ describe('traces of a run with several specs (GC-595)', () => {
       status: 429,
       headers: new Headers({ 'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 20) }),
     });
+    let files: string[];
     beforeEach(() => {
-      for (const name of ['a', 'b', 'c']) put(SPEC_RESULTS_DIR, name, 'trace.zip');
+      files = ['a', 'b', 'c'].map((name) => put(SPEC_RESULTS_DIR, name, 'trace.zip'));
       jest.useFakeTimers();
     });
     afterEach(() => jest.useRealTimers());
@@ -186,7 +262,7 @@ describe('traces of a run with several specs (GC-595)', () => {
       (global.fetch as jest.Mock)
         .mockResolvedValueOnce({ ok: true, status: 201 })
         .mockResolvedValueOnce(limited());
-      const done = upload();
+      const done = upload(files);
       await jest.advanceTimersByTimeAsync(19_000);
       expect(uploaded()).toHaveLength(2);
       await jest.advanceTimersByTimeAsync(1_000);
@@ -195,11 +271,45 @@ describe('traces of a run with several specs (GC-595)', () => {
       expect(core.warning).not.toHaveBeenCalled();
     });
 
+    it('counts the wait on the clock of the API, not on that of the runner', async () => {
+      const api = Date.now() - 50_000;
+      const headers = new Headers({
+        Date: new Date(api).toUTCString(),
+        'X-RateLimit-Reset': String(Math.floor(api / 1000) + 40),
+      });
+      (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: false, status: 429, headers });
+      const done = upload(files);
+      await jest.advanceTimersByTimeAsync(39_000);
+      expect(uploaded()).toHaveLength(1);
+      await jest.advanceTimersByTimeAsync(1_000);
+      await done;
+      expect(uploaded()).toHaveLength(4);
+    });
+
+    it('counts the waits of the whole run', async () => {
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce(limited())
+        .mockResolvedValueOnce(limited())
+        .mockResolvedValueOnce({ ok: true, status: 201 })
+        .mockResolvedValue(limited());
+      const done = upload(files);
+      await jest.advanceTimersByTimeAsync(300_000);
+      await done;
+      expect(uploaded().map((name) => name[0])).toEqual(['a', 'a', 'a', 'b', 'b']);
+    });
+
     it('waits at most three times a minute long, then says how many are missing', async () => {
       (global.fetch as jest.Mock)
         .mockResolvedValueOnce({ ok: true, status: 201 })
-        .mockResolvedValue({ ok: false, status: 429, headers: new Headers() });
-      const done = upload();
+        .mockResolvedValueOnce({ ok: false, status: 429, headers: new Headers() })
+        .mockResolvedValue({
+          ok: false,
+          status: 429,
+          headers: new Headers({
+            'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 900),
+          }),
+        });
+      const done = upload(files);
       await jest.advanceTimersByTimeAsync(180_000);
       await done;
       expect(uploaded()).toHaveLength(5);

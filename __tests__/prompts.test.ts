@@ -115,45 +115,19 @@ describe('parseTestsFromResponse', () => {
 });
 
 describe('parseHealVerdict', () => {
-  it('parses a well-formed verdict line and strips it from the content', () => {
-    const content =
-      'VERDICT: {"classification":"test-issue","confidence":0.9,"reasoning":"strict mode violation"}\n' +
-      '```typescript\ncode here\n```';
-    const { verdict, rest } = parseHealVerdict(content);
-    expect(verdict).toEqual({
-      classification: 'test-issue',
-      confidence: 0.9,
-      reasoning: 'strict mode violation',
-    });
-    expect(rest).not.toContain('VERDICT');
-    expect(rest).toContain('code here');
-  });
-
-  it('parses an app-bug-suspected verdict', () => {
-    const content =
-      'VERDICT: {"classification":"app-bug-suspected","confidence":0.8,"reasoning":"page returns 500"}\ncode';
-    const { verdict } = parseHealVerdict(content);
-    expect(verdict.classification).toBe('app-bug-suspected');
-    expect(verdict.reasoning).toBe('page returns 500');
-  });
-
-  it('falls back to a test-issue verdict when the line is missing', () => {
-    const { verdict, rest } = parseHealVerdict('```ts\njust code\n```');
-    expect(verdict.classification).toBe('test-issue');
-    expect(verdict.confidence).toBe(0.5);
-    expect(rest).toContain('just code');
-  });
-
-  it('falls back when the verdict JSON is malformed', () => {
-    const { verdict } = parseHealVerdict('VERDICT: {not json}\ncode');
-    expect(verdict.classification).toBe('test-issue');
-  });
-
-  const JSON_LINE =
-    '{"classification":"app-bug-suspected","confidence":0.8,"reasoning":"page returns 500"}';
-  const CODE = '```ts\ncode\n```';
+  const APP_BUG = {
+    classification: 'app-bug-suspected',
+    confidence: 0.8,
+    reasoning: 'page returns 500',
+  };
+  const JSON_LINE = JSON.stringify(APP_BUG);
+  const PRETTY = JSON.stringify(APP_BUG, null, 2);
+  const TEST = "import { test } from '@playwright/test';\ntest('a', run);";
+  const GIVEN = TEST.replace('run', 'old');
+  const fence = (body: string, tag = 'ts') => `\`\`\`${tag}\n${body}\n\`\`\``;
 
   it.each([
+    ['as prompted', `VERDICT: ${JSON_LINE}`],
     ['bold marker', `**VERDICT:** ${JSON_LINE}`],
     ['bold word', `**VERDICT**: ${JSON_LINE}`],
     ['bold line', `**VERDICT: ${JSON_LINE}**`],
@@ -162,42 +136,141 @@ describe('parseHealVerdict', () => {
     ['quote', `> VERDICT: ${JSON_LINE}`],
     ['heading', `## Verdict: ${JSON_LINE}`],
     ['CRLF', `VERDICT: ${JSON_LINE}\r`],
-    ['fence of its own', `**VERDICT:**\n\`\`\`json\n${JSON_LINE}\n\`\`\``],
+    ['fence of its own', `**VERDICT:**\n${fence(JSON_LINE, 'json')}`],
+    ['pretty fence of its own', `VERDICT:\n${fence(PRETTY, 'json')}`],
+    ['fence without a tag', fence(JSON_LINE, '')],
+    ['fence with prose', fence(`The page returns 500.\n${JSON_LINE}`, 'text')],
     ['list item', `- VERDICT: ${JSON_LINE}`],
-    ['numbered', `1. **Verdict** ${JSON_LINE}`],
     ['heading with the JSON below', `## VERDICT\n${JSON_LINE}`],
     ['emoji and table', `| 🔍 Final VERDICT: ${JSON_LINE} |`],
-    ['bare fence', `VERDICT:\n\`\`\`\n${JSON_LINE}\n\`\`\``],
     ['note after it', `VERDICT: ${JSON_LINE} (high confidence).`],
-    ['emoji after the word', `VERDICT: 🚨 ${JSON_LINE}`],
     ['words after the word', `VERDICT (app bug) - ${JSON_LINE}`],
-    ['lower case', `verdict: ${JSON_LINE}`],
     ['JSON alone', JSON_LINE],
-    ['JSON fence alone', `\`\`\`json\n${JSON_LINE}\n\`\`\``],
     ['single quotes', `VERDICT: ${JSON_LINE.replaceAll('"', "'")}`],
     ['trailing comma', `VERDICT: ${JSON_LINE.replace('}', ',}')}`],
-    ['several lines', `VERDICT: ${JSON.stringify(JSON.parse(JSON_LINE), null, 2)}`],
-  ])('reads a verdict with markdown around it (%s)', (_label, line) => {
-    expect(parseHealVerdict(`${line}\n\n${CODE}`)).toEqual({
-      verdict: {
-        classification: 'app-bug-suspected',
-        confidence: 0.8,
-        reasoning: 'page returns 500',
-      },
-      rest: CODE,
+    ['several lines', `VERDICT: ${PRETTY}`],
+  ])('reads the verdict, and leaves the spec as it is: %s', (_label, verdict) => {
+    for (const answer of [`${verdict}\n\n${fence(TEST)}`, `${fence(TEST)}\n${verdict}`]) {
+      expect(parseHealVerdict(answer)).toEqual(APP_BUG);
+      expect(extractSpec(answer, GIVEN)).toBe(TEST);
+    }
+  });
+
+  it.each([
+    ['the first line', `VERDICT: ${JSON_LINE}`],
+    ['the first line without the word', JSON_LINE],
+    ['several lines', `VERDICT: ${PRETTY}`],
+    ['a heading and several lines', `## Verdict\n${PRETTY}`],
+    ['a label and the JSON below it', `VERDICT:\n${JSON_LINE}`],
+    ['another case', `Verdict: ${JSON_LINE}`],
+    ['a line after the name of the file', `// a.spec.ts\nVERDICT: ${JSON_LINE}`],
+    ['a block comment', `/*\nVERDICT: ${PRETTY}\n*/`],
+  ])('reads a verdict above the code in one block, and cuts it off: %s', (_label, above) => {
+    for (const answer of [fence(`${above}\n${TEST}`), `${above}\n${TEST}`]) {
+      expect(parseHealVerdict(answer)).toEqual(APP_BUG);
+      expect(extractSpec(answer, GIVEN)).toBe(TEST);
+    }
+  });
+
+  it('cuts off a verdict whose reasoning goes over two lines, up to the first line of code', () => {
+    const above =
+      'VERDICT: {"classification":"test-issue","confidence":0.8,"reasoning":"The button\nmoved to the header"}';
+    expect(parseHealVerdict(`${above}\n${TEST}`)).toEqual({
+      classification: 'test-issue',
+      confidence: 0.8,
+      reasoning: 'The button\nmoved to the header',
     });
+    expect(extractSpec(fence(`${above}\n\n// Login\n${TEST}`), GIVEN)).toBe(`// Login\n${TEST}`);
+  });
+
+  it.each([
+    ['a line comment', `// VERDICT: ${JSON_LINE}`],
+    ['line comments', `// VERDICT: ${PRETTY.replaceAll('\n', '\n// ')}`],
+    ['a block comment', `/* VERDICT: ${JSON_LINE} */`],
+    ['a block comment with stars', `/*\n * VERDICT: ${PRETTY.replaceAll('\n', '\n * ')}\n */`],
+  ])('reads a verdict in a comment, and leaves the code alone: %s', (_label, comment) => {
+    for (const code of [`${comment}\n${TEST}`, `${TEST}\n${comment}`]) {
+      expect(parseHealVerdict(fence(code))).toEqual(APP_BUG);
+      expect(extractSpec(fence(code), GIVEN)).toBe(code);
+    }
+  });
+
+  it('refuses the code when a verdict stands between or behind its statements', () => {
+    expect(extractSpec(fence(`${TEST}\nVERDICT: ${JSON_LINE}`), GIVEN)).toBeNull();
+    expect(extractSpec(`${TEST}\nVERDICT: ${JSON_LINE}`, GIVEN)).toBeNull();
+    expect(extractSpec(fence(`const a = 1;\nVERDICT: ${JSON_LINE}\n${TEST}`), GIVEN)).toBeNull();
+    expect(
+      extractSpec(`${fence(`${TEST}\nVERDICT: ${JSON_LINE}`)}\n${fence(TEST)}`, GIVEN)
+    ).toBeNull();
+  });
+
+  it('leaves a label of the app, and the statements after it, in the test', () => {
+    const code = `${TEST}\n// { "classification": "spam" }\nawait page.click('x');\nconst mock = { "confidence": 0.9 };`;
+    expect(parseHealVerdict(`**Verdict:** the label moved.\n${fence(code)}`).reasoning).toBe(
+      'Model did not return a verdict'
+    );
+    expect(extractSpec(fence(code), GIVEN)).toBe(code);
+  });
+
+  it('finds the app-bug verdict when its reasoning quotes a test and another verdict stands before it', () => {
+    const own = fence(
+      PRETTY.replace('page returns 500', "it (the API) fails in test('a')"),
+      'json'
+    );
+    const answer = `VERDICT: {"classification":"test-issue","confidence":1,"reasoning":"moved"}\nOn reflection:\n${own}\n${fence(TEST)}`;
+    expect(parseHealVerdict(answer)).toEqual({
+      ...APP_BUG,
+      reasoning: "it (the API) fails in test('a')",
+    });
+    expect(extractSpec(answer, "test('a', old);")).toBe(TEST);
+  });
+
+  it('keeps a code fence that begins on the line of the verdict', () => {
+    expect(extractSpec(`VERDICT: ${JSON_LINE}${fence(TEST)}`, GIVEN)).toBe(TEST);
+  });
+
+  it('falls back to a test-issue verdict without one, or with broken JSON', () => {
+    const none = {
+      classification: 'test-issue',
+      confidence: 0.5,
+      reasoning: 'Model did not return a verdict',
+    };
+    expect(parseHealVerdict(fence(TEST))).toEqual(none);
+    expect(parseHealVerdict('VERDICT: {not json}\ncode')).toEqual(none);
+  });
+
+  it('reads escapes in the reasoning', () => {
+    const verdict = { ...APP_BUG, reasoning: 'the "Pay" button\nreturns 500' };
+    expect(parseHealVerdict(`VERDICT: ${JSON.stringify(verdict)}`)).toEqual(verdict);
   });
 
   it('keeps the verdict when a quote in the reasoning breaks the JSON', () => {
-    const line =
-      'VERDICT: {"classification":"app-bug-suspected","confidence":0.7,"reasoning":"the button "Pay" {id} returns 500"}';
-    expect(parseHealVerdict(`${line}\n${CODE}`)).toEqual({
-      verdict: {
+    const reasoning = 'the button "Pay" {id} returns 500';
+    for (const fields of [
+      `"confidence":0.7,"reasoning":"${reasoning}"`,
+      `"reasoning":"${reasoning}","confidence":0.7`,
+    ]) {
+      const line = `VERDICT: {"classification":"app-bug-suspected",${fields}}`;
+      expect(parseHealVerdict(`${line}\nThe mock has "confidence": 0.9`)).toEqual({
         classification: 'app-bug-suspected',
         confidence: 0.7,
-        reasoning: 'the button "Pay" {id} returns 500',
-      },
-      rest: CODE,
+        reasoning,
+      });
+    }
+    const last = `VERDICT: {"reasoning":"${reasoning}","confidence":0.7,"classification":"app-bug-suspected"}`;
+    expect(parseHealVerdict(last)).toEqual({
+      classification: 'app-bug-suspected',
+      confidence: 0.7,
+      reasoning,
+    });
+  });
+
+  it('does not read past the end of a broken verdict', () => {
+    const line = 'VERDICT: {"classification":"test-issue","reasoning":"the "Pay" button"}';
+    expect(parseHealVerdict(`${line}\nThe mock has "confidence": 0.9`)).toEqual({
+      classification: 'test-issue',
+      confidence: 0.5,
+      reasoning: 'the "Pay" button',
     });
   });
 
@@ -208,191 +281,49 @@ describe('parseHealVerdict', () => {
       confidence: 0.9,
     };
     for (const line of [`${JSON.stringify(json)} see {id}`, JSON.stringify(json, null, 2)]) {
-      expect(parseHealVerdict(`VERDICT: ${line}\n${CODE}`)).toEqual({ verdict: json, rest: CODE });
+      expect(parseHealVerdict(`VERDICT: ${line}\n${fence(TEST)}`)).toEqual(json);
     }
-  });
-
-  it('keeps a code fence that begins on the line of the verdict', () => {
-    expect(parseHealVerdict(`VERDICT: ${JSON_LINE}${CODE}`).rest).toBe(CODE);
-  });
-
-  it('leaves the fences around it alone when they belong to other blocks', () => {
-    const shell = '```\nnpx playwright test\n```';
-    expect(parseHealVerdict(`${CODE}\nVERDICT: ${JSON_LINE}\n${shell}`).rest).toMatch(
-      /^```ts\ncode\n```\s+```\nnpx playwright test\n```$/
-    );
-  });
-
-  it('reads a verdict in a comment of the code, but not in its strings', () => {
-    const inCode = (line: string) =>
-      parseHealVerdict(`\`\`\`ts\n${line}\ntest('a', run);\n\`\`\``).verdict.classification;
-    expect(inCode(`// VERDICT: ${JSON_LINE}`)).toBe('app-bug-suspected');
-    expect(inCode(`const reply = 'VERDICT: ${JSON_LINE}';`)).toBe('test-issue');
-  });
-
-  const TEST = "import { test } from '@playwright/test';\ntest('a', run);";
-  const PRETTY = JSON.stringify(JSON.parse(JSON_LINE), null, 2);
-  it.each([
-    ['a line comment', `// VERDICT: ${JSON_LINE}\n${TEST}`],
-    ['line comments', `// VERDICT:\n// ${JSON_LINE}\n${TEST}`, `// VERDICT:\n${TEST}`],
-    [
-      'line comments with the JSON on several lines',
-      `// VERDICT: ${PRETTY.replaceAll('\n', '\n// ')}\n${TEST}`,
-    ],
-    [
-      'a block comment with stars',
-      `/*\n * VERDICT: ${PRETTY.replaceAll('\n', '\n * ')}\n */\n${TEST}`,
-    ],
-    ['a block comment', `/* VERDICT: ${JSON_LINE} */\n${TEST}`],
-    ['a block comment on several lines', `/*\nVERDICT: ${JSON_LINE}\n*/\n${TEST}`],
-    ['a block comment that ends behind it', `/*\nVERDICT: ${JSON_LINE} */\n${TEST}`],
-    ['a block comment with the JSON on several lines', `/*\nVERDICT: ${PRETTY}\n*/\n${TEST}`],
-    [
-      'a block comment with other text',
-      `/*\n * Login.\n * VERDICT: ${JSON_LINE}\n */\n${TEST}`,
-      `/*\n * Login.\n * \n */\n${TEST}`,
-    ],
-    ['a block comment before code', `/* VERDICT: ${JSON_LINE} */ ${TEST}`],
-    ['the first line', `VERDICT: ${JSON_LINE}\n${TEST}`],
-    ['the first line without the word', `${JSON_LINE}\n${TEST}`],
-    [
-      'a line after the name of the file',
-      `// login.spec.ts\nVERDICT: ${JSON_LINE}\n${TEST}`,
-      `// login.spec.ts\n${TEST}`,
-    ],
-    ['several lines', `VERDICT: ${PRETTY}\n${TEST}`],
-    ['the last line', `${TEST}\nVERDICT: ${JSON_LINE}`, `${TEST}\n`],
-    [
-      'a line behind one that says verdict',
-      `${TEST}\nshow(verdict);\nVERDICT: ${JSON_LINE}`,
-      `${TEST}\nshow(verdict);\n`,
-    ],
-  ])(
-    'reads a verdict in the block of the code, and removes only it: %s',
-    (_label, block, left = TEST) => {
-      expect(parseHealVerdict(`\`\`\`ts\n${block}\n\`\`\``)).toEqual({
-        verdict: {
-          classification: 'app-bug-suspected',
-          confidence: 0.8,
-          reasoning: 'page returns 500',
-        },
-        rest: `\`\`\`ts\n${left}${left.endsWith('\n') ? '' : '\n'}\`\`\``,
-      });
-    }
-  );
-
-  it('reads a verdict in a fence with prose', () => {
-    const { verdict, rest } = parseHealVerdict(
-      `\`\`\`text\nThe page returns 500.\n${JSON_LINE}\n\`\`\`\n${CODE}`
-    );
-    expect(verdict.classification).toBe('app-bug-suspected');
-    expect(rest).toContain(CODE);
-  });
-
-  it.each([
-    ['a label of the app in a comment', '// { "classification": "spam", "score": 1 }'],
-    ['a label of the app in a block comment', '/* { "classification": "spam" } */'],
-    ['a mock', 'const mail = [\n  { "classification": "test-issue" },\n];'],
-  ])('leaves %s and the statements after it in the test', (_label, line) => {
-    const code = `\`\`\`ts\n${TEST}\n${line}\nawait page.click('x');\nconst mock = { "confidence": 0.9 };\n\`\`\``;
-    expect(parseHealVerdict(`**Verdict:** the label moved.\n${code}`).rest).toContain(code);
-    const late = parseHealVerdict(`${code}\nVERDICT: ${JSON_LINE}`);
-    expect(late).toEqual({ verdict: JSON.parse(JSON_LINE), rest: code });
-  });
-
-  it('keeps the statements around a broken verdict in the code', () => {
-    const broken = '"classification": "test-issue", "reasoning": "the "Pay" button"';
-    for (const line of [`// { ${broken}`, `/* { ${broken} */`, `VERDICT: { ${broken} }`]) {
-      const { verdict, rest } = parseHealVerdict(
-        `\`\`\`ts\nconst a = { "x": 1 };\n${line}\nconst mock = { "confidence": 0.9 };\n${TEST}\n\`\`\``
-      );
-      expect(verdict.confidence).toBe(0.5);
-      expect(rest).toContain('const a = { "x": 1 };\n');
-      expect(rest).toContain('\nconst mock = { "confidence": 0.9 };');
-    }
-  });
-
-  it('does not reach back into the code from a verdict without braces', () => {
-    const code = '```ts\nconst a = { "x": 1 };\ntest(\'a\', run);\n```';
-    expect(parseHealVerdict(`${code}\n- "classification": "test-issue"`).rest).toBe(code);
-  });
-
-  it('reads a broken verdict whose reasoning is not the last field', () => {
-    const line =
-      'VERDICT: {"reasoning":"the "Pay" button","confidence":0.7,"classification":"app-bug-suspected"}';
-    expect(parseHealVerdict(line).verdict).toEqual({
-      classification: 'app-bug-suspected',
-      confidence: 0.7,
-      reasoning: 'the "Pay" button',
-    });
-  });
-
-  it('leaves objects named verdict in the code alone, and still finds the verdict after them', () => {
-    const code =
-      '```ts\nconst a = {\n  verdict: { "classification": "x" }\n};\nconst b = {\n  VERDICT: { ok: 1 }\n};\n```';
-    expect(parseHealVerdict(code).rest).toBe(code);
-    const late = parseHealVerdict(`${code}\nVERDICT: ${JSON_LINE}`);
-    expect(late.verdict.classification).toBe('app-bug-suspected');
-    expect(late.rest).toBe(code);
-  });
-
-  it('never reaches into the code for the end of a broken verdict', () => {
-    const code = '```ts\nif (x) {\n  a();\n}\n```';
-    expect(
-      parseHealVerdict(`VERDICT: {"classification":"test-issue","reasoning":"cut\n${code}`).rest
-    ).toContain(code);
-  });
-
-  it('prefers the app-bug verdict over one quoted before it', () => {
-    const quoted = '> VERDICT: {"classification":"test-issue","confidence":1,"reasoning":"quoted"}';
-    expect(parseHealVerdict(`${quoted}\nVERDICT: ${JSON_LINE}\n${CODE}`).verdict.reasoning).toBe(
-      'page returns 500'
-    );
-  });
-
-  it('prefers a value the prompt names over another one', () => {
-    const line = 'VERDICT: {"classification":"test-issue","confidence":0.8,"reasoning":"moved"}';
-    expect(parseHealVerdict(`{"classification":"spam"}\n${line}\n${CODE}`).verdict.reasoning).toBe(
-      'moved'
-    );
-  });
-
-  it('reads a verdict above prose in one fence', () => {
-    const { verdict, rest } = parseHealVerdict(
-      `\`\`\`\n${JSON_LINE}\nThe page returns 500.\n\`\`\`\n${CODE}`
-    );
-    expect(verdict.classification).toBe('app-bug-suspected');
-    expect(rest).toContain(CODE);
   });
 
   it('survives fields of the wrong type', () => {
     expect(
       parseHealVerdict('VERDICT: {"classification":"test-issue","reasoning":{"toString":1}}')
-        .verdict.reasoning
+        .reasoning
     ).toBe('Model gave no reason');
     expect(
       parseHealVerdict(
         'VERDICT: {"classification":"test-issue","confidence":1.2.3,"reasoning":"a "b" c"}'
-      ).verdict.confidence
+      ).confidence
     ).toBe(1);
+  });
+
+  it('clamps confidence into [0, 1] and coerces unknown classifications', () => {
+    const answer = 'VERDICT: {"classification":"weird","confidence":7,"reasoning":"x"}';
+    expect(parseHealVerdict(answer)).toEqual({
+      classification: 'test-issue',
+      confidence: 1,
+      reasoning: 'x',
+    });
+    expect(extractSpec(fence(`${answer}\n${TEST}`), GIVEN)).toBe(TEST);
   });
 
   it('reads long blank runs quickly', () => {
     const start = Date.now();
-    parseHealVerdict('VERDICT:' + ' '.repeat(30_000) + 'x');
-    parseHealVerdict('VERDICT ' + '`'.repeat(30_000) + 'x');
-    parseHealVerdict('VERDICT '.repeat(4_000));
-    parseHealVerdict(('VERDICT: {' + '\n').repeat(3_000));
-    parseHealVerdict('{"classification":"x",'.repeat(2_000));
-    parseHealVerdict('verdict '.repeat(4_000) + JSON_LINE);
+    const known = '{"classification":"test-issue",';
+    for (const text of [
+      'VERDICT:' + ' '.repeat(30_000) + 'x',
+      'VERDICT ' + '`'.repeat(30_000) + 'x',
+      'VERDICT '.repeat(4_000),
+      'VERDICT: {\n'.repeat(3_000),
+      known.repeat(2_000),
+      known + '\n'.repeat(30_000),
+      known + '}'.repeat(30_000) + 'x',
+    ]) {
+      parseHealVerdict(text);
+      extractSpec(text);
+      extractSpec(fence(text));
+    }
     expect(Date.now() - start).toBeLessThan(1_000);
-  });
-
-  it('clamps confidence into [0, 1] and coerces unknown classifications', () => {
-    const content = 'VERDICT: {"classification":"weird","confidence":7,"reasoning":"x"}\ncode';
-    const { verdict } = parseHealVerdict(content);
-    expect(verdict.classification).toBe('test-issue');
-    expect(verdict.confidence).toBe(1);
   });
 });
 
@@ -464,45 +395,34 @@ describe('extractSpec', () => {
     ).toBe(SPEC);
   });
 
-  it.each([
-    ['a command', fenced('bash', 'npm test')],
-    ['a snippet', fenced('ts', 'test.setTimeout(1000);')],
-    ['the given version', fenced('ts', GIVEN)],
-    ['a config', CONFIG],
-    ['a helper file', HELPER],
-    ['a diff', DIFF],
-  ])('takes the spec and not %s quoted before it', (_label, before) => {
-    expect(extractSpec(`${before}\n${fenced('ts')}`, GIVEN)).toBe(SPEC);
-  });
-
-  it.each([
+  const extras: [string, string][] = [
     ['a command', fenced('bash', 'npm install -D @playwright/test@latest')],
+    ['a snippet', fenced('ts', "test('signs in', run);")],
     ['a config', CONFIG],
     ['a package.json', fenced('json', '{ "devDependencies": { "@playwright/test": "^1.50.0" } }')],
     ['a diff', DIFF],
     ['a helper file', HELPER],
-    ['another version', fenced('ts', SPEC.replace('/login', '/other'))],
-    ['a block that never ends', '```bash\nnpm test'],
-    ['the given version', fenced('ts', GIVEN)],
-    ['the given version as a quote', fenced('ts', GIVEN).replace(/^/gm, '> ')],
-    ['a stray fence', '```'],
-  ])('takes the spec and not %s after it', (_label, after) => {
-    expect(extractSpec(`${fenced('ts')}\n${after}`, GIVEN)).toBe(SPEC);
+    ['the same spec again', fenced('ts', SPEC, '\r\n')],
+  ];
+  it.each(extras)('takes the spec next to %s', (_label, extra) => {
+    expect(extractSpec(`${extra}\n${fenced('ts')}`, GIVEN)).toBe(SPEC);
+    expect(extractSpec(`${fenced('ts')}\n${extra}`, GIVEN)).toBe(SPEC);
   });
 
-  it('takes a spec that renames test, or has a line like one of a diff', () => {
-    for (const spec of [
-      SPEC.replace('{ test,', '{ test as setup,').replace('\ntest(', '\nsetup('),
-      `/*\n- test the heading\n*/\n${SPEC}`,
-    ]) {
-      expect(extractSpec(fenced('ts', spec), GIVEN)).toBe(spec);
-    }
+  it('takes the spec next to a block that never ends', () => {
+    expect(extractSpec(`${fenced('ts')}\n\`\`\`bash\nnpm test`, GIVEN)).toBe(SPEC);
+    expect(extractSpec(`${fenced('ts')}\n\`\`\``, GIVEN)).toBe(SPEC);
   });
 
+  const DRIVEN =
+    "import { test } from '@playwright/test';\nfor (const c of cases) test('opens ' + c.name, run);";
+  const NAMELESS = DRIVEN.replace("'opens ' + ", '');
   it.each([
+    ['the given version with a comment', `// original\n${GIVEN}`],
+    ['another version', SPEC.replace('/login', '/other')],
     [
       'a setup file',
-      "import { test as setup, expect } from '@playwright/test';\nsetup('authenticate', run);",
+      "import { test as setup } from '@playwright/test';\nsetup('authenticate', run);",
     ],
     [
       'a setup file that calls test',
@@ -512,42 +432,86 @@ describe('extractSpec', () => {
       'fixtures',
       "import { test as base } from '@playwright/test';\nexport const test = base.extend({});",
     ],
-    ['a helper', "import { users } from './users';\nexport const login = () => users[0];"],
-  ])('does not take %s for the healed test', (_label, extra) => {
-    for (const blocks of [
-      [GIVEN, extra],
-      [extra, GIVEN],
-    ]) {
-      expect(extractSpec(blocks.map((block) => fenced('ts', block)).join('\n'), GIVEN)).toBe(GIVEN);
+  ])('refuses to choose between the spec and %s', (_label, code) => {
+    const pairs = [
+      [GIVEN, SPEC],
+      ...[DRIVEN, NAMELESS].map((driven) => [driven, driven.replace('run', 'fixed')]),
+    ];
+    for (const [given, fixed] of pairs) {
+      expect(extractSpec(`${fenced('ts', code)}\n${fenced('ts', fixed)}`, given)).toBeNull();
+      expect(extractSpec(`${fenced('ts', fixed)}\n${fenced('ts', code)}`, given)).toBeNull();
     }
-    expect(extractSpec(`${fenced('ts', extra)}\n${fenced('ts')}`, GIVEN)).toBe(SPEC);
   });
 
-  it('does not take a file without a test of its own for the healed test', () => {
-    expect(
-      extractSpec(
-        fenced(
-          'ts',
-          "import { test as setup } from '@playwright/test';\nsetup('authenticate', run);"
-        ),
-        GIVEN
-      )
-    ).toBeNull();
-    expect(
-      extractSpec(fenced('ts', "import { users } from './users';\nexport const a = users;"), GIVEN)
-    ).toBeNull();
+  it('leaves out the given version, when the names can tell what the other file is', () => {
+    const quoted = fenced('ts', GIVEN);
+    const crlf = GIVEN.replaceAll('\n', '\r\n');
+    expect(extractSpec(`${fenced('ts', crlf)}\n${fenced('ts')}`, GIVEN)).toBe(SPEC);
+    for (const given of [GIVEN, `${crlf}\r\n`]) {
+      expect(extractSpec(`${quoted}\n${fenced('ts')}`, given)).toBe(SPEC);
+      expect(extractSpec(`${fenced('ts')}\n${quoted}`, given)).toBe(SPEC);
+    }
+    const setup = fenced(
+      'ts',
+      "import { test } from '@playwright/test';\ntest('authenticate', run);"
+    );
+    expect(extractSpec(`${quoted}\n${setup}`, GIVEN)).toBeNull();
+    expect(extractSpec(`${fenced('ts', DRIVEN)}\n${setup}`, DRIVEN)).toBeNull();
+    expect(extractSpec(`${fenced('ts', NAMELESS)}\n${setup}`, NAMELESS)).toBeNull();
+  });
+
+  it.each([
+    [
+      'a setup file',
+      "import { test as setup } from '@playwright/test';\nsetup('authenticate', run);",
+    ],
+    [
+      'a setup file that calls test',
+      "import { test } from '@playwright/test';\ntest.skip(isMobile);\ntest('authenticate', run);",
+    ],
+    ['a helper', "import { users } from './users';\nexport const a = users;"],
+    ['a spec with only new names', SPEC.replace('signs in', 'logs in')],
+  ])('refuses %s in place of the spec', (_label, code) => {
+    const given = GIVEN.replace("test('", "test.skip(isMobile);\ntest('");
+    expect(extractSpec(fenced('ts', code), given)).toBeNull();
+    expect(extractSpec(code, given)).toBeNull();
+  });
+
+  it('takes a spec that kept one of the names, in any quotes and also as a group', () => {
+    const given = `${GIVEN}\ntest.describe('the \\'Team\\' page', () => {});`;
+    const fixed =
+      "import { test } from '@playwright/test';\ntest.describe.serial(\n  \"the 'Team' page\",\n  run,\n);";
+    expect(extractSpec(fenced('ts', fixed), given)).toBe(fixed);
+    expect(extractSpec(fenced('ts'), given)).toBe(SPEC);
+    expect(extractSpec(fenced('ts', DRIVEN), DRIVEN.replace('run', 'old'))).toBe(DRIVEN);
+  });
+
+  it('takes any spec, but no other file, for one whose names cannot be read', () => {
+    const setup = "import { test as setup } from '@playwright/test';\nsetup('authenticate', run);";
+    expect(extractSpec(fenced('ts', NAMELESS), NAMELESS.replace('run', 'old'))).toBe(NAMELESS);
+    expect(extractSpec(fenced('ts', setup), NAMELESS)).toBeNull();
+  });
+
+  it('does not count a step as a test', () => {
+    const extra =
+      "import { test } from '@playwright/test';\ntest('authenticate', () => test.step('log in', run));";
+    expect(extractSpec(fenced('ts', extra), `${GIVEN}\ntest.step('log in', run);`)).toBeNull();
   });
 
   it('does not read a regex test as a Playwright test', () => {
     expect(parseTestsFromResponse(HELPER)).toEqual([]);
   });
 
-  it('takes a healed test that got another name, and one of a file without names', () => {
-    const renamed = SPEC.replace('signs in', 'logs in');
-    expect(extractSpec(fenced('ts', renamed), GIVEN)).toBe(renamed);
-    const unnamed =
-      "import { test } from '@playwright/test';\nfor (const n of names) test(n, run);";
-    expect(extractSpec(`${fenced('ts', unnamed)}\n${fenced('ts')}`, unnamed)).toBe(SPEC);
+  it('takes a setup file and a spec with custom fixtures for one of their kind', () => {
+    const setup = "import { test as setup } from '@playwright/test';\nsetup('authenticate', run);";
+    expect(extractSpec(fenced('ts', setup), setup.replace('run', 'old'))).toBe(setup);
+    const custom = "import { asAdmin } from './fixtures';\nasAdmin('opens', async () => {});";
+    expect(
+      extractSpec(
+        `${fenced('ts', custom)}\n${fenced('bash', 'npm test')}`,
+        custom.replace('opens', 'old')
+      )
+    ).toBe(custom);
   });
 
   it('returns the given version when the answer has no other', () => {
@@ -555,7 +519,7 @@ describe('extractSpec', () => {
   });
 
   it('does not take one test for a file that has imports', () => {
-    expect(extractSpec(fenced('ts', "test('a', run);"), GIVEN)).toBeNull();
+    expect(extractSpec(fenced('ts', "test('signs in', run);"), GIVEN)).toBeNull();
   });
 
   it.each([
@@ -579,17 +543,9 @@ describe('extractSpec', () => {
     expect(parseTestsFromResponse(content).map((t) => t.code)).toEqual([SPEC]);
   });
 
-  it('takes the whole spec and not a snippet after it', () => {
-    expect(extractSpec(`${fenced('ts')}\nUse it like\n${fenced('ts', "test('x', run);")}`)).toBe(
-      SPEC
-    );
-  });
-
-  it('takes a test without imports, a spec built on custom fixtures, and bare code', () => {
+  it('takes a test without imports, and bare code', () => {
     const plain = "test('a', async () => {});";
     expect(extractSpec(`${fenced('ts', plain)}\n${fenced('bash', 'npm test')}`)).toBe(plain);
-    const custom = "import { asAdmin } from './fixtures';\nasAdmin('opens', async () => {});";
-    expect(extractSpec(`${fenced('ts', custom)}\n${fenced('bash', 'npm test')}`)).toBe(custom);
     expect(extractSpec(`\n${SPEC}\n`)).toBe(SPEC);
   });
 
@@ -629,6 +585,8 @@ describe('readHeal and readSpec', () => {
     const { code, verdict } = readHeal({ content: fenced('tsx'), truncated: false }, 'original');
     expect(code).toBe(SPEC);
     expect(verdict.classification).toBe('test-issue');
+    const bare = `${bug.replace('app-bug-suspected', 'test-issue')}\n${SPEC}`;
+    expect(readHeal({ content: bare, truncated: false }, GIVEN).code).toBe(SPEC);
   });
 
   it('takes the new version, not the one the model was given', () => {

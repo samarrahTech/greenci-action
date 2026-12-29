@@ -1,8 +1,6 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
 import * as path from 'path';
-import { createHash } from 'crypto';
-import { ALLOWED_SUFFIX, realPathOrSelf } from './safe-paths';
 
 const MAX_TRACE_SIZE = 50 * 1024 * 1024; // keep in sync with greenci-api /v1/traces
 
@@ -10,63 +8,17 @@ const MAX_TRACE_SIZE = 50 * 1024 * 1024; // keep in sync with greenci-api /v1/tr
 const MAX_WAITS = 3;
 const MAX_WAIT_SECONDS = 60;
 
-/** The names in a zip are listed at its end. */
-const ZIP_NAMES_MAX = 1024 * 1024;
-
-function zipNames(file: string): string {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(file, 'r');
-    const { size } = fs.fstatSync(fd);
-    const end = Buffer.alloc(Math.min(size, ZIP_NAMES_MAX));
-    fs.readSync(fd, end, 0, end.length, size - end.length);
-    return end.toString('latin1');
-  } catch {
-    return '';
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
-}
-
-/**
- * False for a trace of another file, such as an auth.setup.ts that ran as a
- * dependency of the spec: it holds the password that was typed. A trace names
- * its source files by the SHA-1 of their paths. One without sources is judged
- * by its folder, whose name Playwright shortens around a hash when it is long.
- */
-function isOfItsSpec(trace: string, testResultsDir: string, specsDir: string): boolean {
-  const parts = path.relative(testResultsDir, trace).split(path.sep);
-  const spec = path.join(
-    specsDir,
-    ...parts.slice(0, parts.findIndex((part) => ALLOWED_SUFFIX.test(part)) + 1)
-  );
-  const names = zipNames(trace);
-  const sha1 = (file: string) => createHash('sha1').update(file).digest('hex');
-  if (names.includes(sha1(spec)) || names.includes(sha1(realPathOrSelf(spec)))) return true;
-  if (/src[/@][0-9a-f]{40}/.test(names)) return false;
-  return !parts.some((part) => /\.setup\.[cm]?[jt]sx?-|-[0-9a-f]{5}-/.test(part));
-}
-
-function findZipFiles(dir: string): string[] {
-  if (!fs.existsSync(dir)) return [];
-  const results: string[] = [];
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) results.push(...findZipFiles(full));
-    else if (entry.name.endsWith('.zip')) results.push(full);
-  }
-  return results;
-}
-
 function secondsUntilReset(res: Response): number {
-  const seconds = Number(res.headers?.get('X-RateLimit-Reset')) - Math.floor(Date.now() / 1000);
+  // Against the clock of the API: the runner's own can be wrong.
+  const now = Date.parse(res.headers?.get('Date') ?? '') || Date.now();
+  const seconds = Number(res.headers?.get('X-RateLimit-Reset')) - Math.floor(now / 1000);
   return seconds > 0 ? Math.min(seconds, MAX_WAIT_SECONDS) : MAX_WAIT_SECONDS;
 }
 
 export async function uploadTraces(
-  /** One folder per spec, named like it (see SPEC_RESULTS_DIR). */
   testResultsDir: string,
-  specsDir: string,
+  /** In testResultsDir; their paths below it name them on the dashboard. */
+  traceFiles: string[],
   apiUrl: string,
   apiKey: string,
   projectId: string,
@@ -74,13 +26,6 @@ export async function uploadTraces(
   /** The run's page-snapshot setting; false adds the notice below. */
   sendPageSnapshot = true
 ): Promise<void> {
-  const found = findZipFiles(testResultsDir);
-  const traceFiles = found.filter((file) => isOfItsSpec(file, testResultsDir, specsDir));
-  if (traceFiles.length < found.length) {
-    core.info(
-      `🔐 ${found.length - traceFiles.length} trace file(s) of setup files stay here: they can hold a password`
-    );
-  }
   if (traceFiles.length === 0) {
     core.info('📦 No trace files found to upload.');
     return;
@@ -102,12 +47,14 @@ export async function uploadTraces(
   let waits = 0;
   for (const [index, filePath] of traceFiles.entries()) {
     const testFilename = path.relative(testResultsDir, filePath);
+    // A line break in a file name must not start a line of the log, where it could be a command.
+    const label = testFilename.replace(/[\r\n]/g, ' ');
     try {
       // The API rejects traces over 50MB — skip early instead of base64-encoding them
       const { size } = fs.statSync(filePath);
       if (size > MAX_TRACE_SIZE) {
         core.warning(
-          `Skipping ${testFilename}: ${(size / 1024 / 1024).toFixed(1)}MB exceeds the 50MB trace limit`
+          `Skipping ${label}: ${(size / 1024 / 1024).toFixed(1)}MB exceeds the 50MB trace limit`
         );
         continue;
       }
@@ -141,14 +88,12 @@ export async function uploadTraces(
       }
 
       if (!res.ok) {
-        core.warning(`Trace upload failed for ${testFilename}: ${res.status} ${res.statusText}`);
+        core.warning(`Trace upload failed for ${label}: ${res.status} ${res.statusText}`);
       } else {
-        core.info(`  ✅ Uploaded ${testFilename}`);
+        core.info(`  ✅ Uploaded ${label}`);
       }
     } catch (err) {
-      core.warning(
-        `Trace upload error for ${testFilename}: ${err instanceof Error ? err.message : err}`
-      );
+      core.warning(`Trace upload error for ${label}: ${err instanceof Error ? err.message : err}`);
     }
   }
 }

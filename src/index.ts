@@ -14,12 +14,8 @@ import { uploadTraces } from './trace-uploader';
 import { uploadResults } from './results-uploader';
 import { runBootstrap } from './bootstrap-runner';
 import { resolveTestPath } from './safe-paths';
-import {
-  SPEC_RESULTS_DIR,
-  clearSpecResults,
-  collectsTraces,
-  removeBaseUrlOverride,
-} from './test-runner';
+import { removeBaseUrlOverride } from './test-runner';
+import { SPEC_RESULTS_DIR, specTraces, startSpecTraces } from './spec-traces';
 import { concludeRun } from './outcome';
 import { buildRequirements, readBaseRequirementsFile } from './requirements';
 import type { MigrationRun, RunReport } from './types';
@@ -167,17 +163,7 @@ async function run(): Promise<void> {
 
     const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
     const state: RunState = {};
-    let sendTraces = collectsTraces(config);
-    if (sendTraces) {
-      try {
-        clearSpecResults(workDir);
-      } catch (err) {
-        sendTraces = false;
-        core.warning(
-          `Traces are not uploaded: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
-    }
+    startSpecTraces(workDir, config);
     let report: RunReport;
     if (testableFiles.length === 0) {
       core.info(
@@ -263,11 +249,12 @@ async function run(): Promise<void> {
     if (config.apiKey && !ranNothing) {
       await uploadResults(config.greenCIApiUrl, config.apiKey, prContext, report);
     }
-    if (config.apiKey && config.projectId && sendTraces) {
+    const traceFiles = specTraces();
+    if (config.apiKey && config.projectId && traceFiles) {
       const runIdStr = process.env.GITHUB_RUN_ID || 'unknown';
       await uploadTraces(
         path.join(workDir, SPEC_RESULTS_DIR),
-        path.resolve(workDir, config.testDir),
+        traceFiles,
         config.greenCIApiUrl,
         config.apiKey,
         config.projectId,
