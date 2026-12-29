@@ -1,6 +1,6 @@
 import { MigrationReport, MigrationResult, MigrationRun } from './types';
 import { leftovers } from './playwright-converter';
-import { inertText } from './pr-reporter';
+import { detailsBlock, inertText } from './text';
 
 const STATUS_ICON: Record<MigrationResult['status'], string> = {
   converted: '✅',
@@ -21,9 +21,9 @@ export function isExisting(file: MigrationResult): boolean {
   return file.status === 'skipped';
 }
 
-/** A path as a code span, also inside a table cell. A pull request chooses its file names. */
-function codeSpan(p: string): string {
-  return inertText(p).replace(/\|/g, '\\|');
+/** A table cell; elsewhere the backslash would show. */
+function cell(text: string): string {
+  return text.replace(/\|/g, '\\|');
 }
 
 export function buildMigrationReportBody(report: MigrationReport): string {
@@ -45,10 +45,11 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   body += `| Duration | ${duration}s |\n\n`;
 
   if (report.commitError !== undefined) {
-    body += `> ⚠️ **Nothing was committed.** The converted files are not on this branch, also where a section below says they are. Give the workflow \`contents: write\` permission if it does not have it, and run it again. Error: ${inertText(report.commitError)}\n\n`;
+    body += `> ⚠️ **Nothing was committed.** The converted files are not on this branch. Give the workflow \`contents: write\` permission if it does not have it, and run it again. Error: ${inertText(report.commitError)}\n\n`;
   }
   if (report.commitSkipped) body += `⚠️ ${report.commitSkipped}\n\n`;
-  const fate = report.commitSkipped ? 'They were not committed' : 'They are committed as converted';
+  const committed = (report.committedFiles?.length ?? 0) > 0;
+  const fate = committed ? 'They are committed as converted' : 'They were not committed';
 
   // File details
   if (report.files.length > 0) {
@@ -65,7 +66,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
           ? noteText(file, file.notes[0])
           : '-';
       const ran = runLabel(file.run);
-      body += `| ${codeSpan(file.source)} | ${codeSpan(file.target)} | ${statusIcon} ${file.status} | ${confidence} | ${ran} | ${notes} |\n`;
+      body += `| ${cell(inertText(file.source))} | ${cell(inertText(file.target))} | ${statusIcon} ${file.status} | ${confidence} | ${ran} | ${cell(notes)} |\n`;
     }
     body += '\n';
   }
@@ -76,7 +77,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   const healed = withOutcome('healed');
   if (healed.length > 0) {
     body += `### 🔧 Converted Specs GreenCI Healed\n\n`;
-    body += `These failed their first run and the self-healer fixed them. ${report.commitSkipped ? 'The healed versions were not committed' : 'The committed file is the healed version; review it against the Cypress original'}:\n\n`;
+    body += `These failed their first run and the self-healer fixed them. ${committed ? 'The committed file is the healed version; review it against the Cypress original' : 'The healed versions were not committed'}:\n\n`;
     for (const file of healed) {
       const flagged =
         file.status !== 'needs-review'
@@ -84,7 +85,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
           : clearedByHeal(file)
             ? '; the conversion was flagged for review, and the healed code has no TODO or Cypress call left'
             : '; still needs the manual review listed below';
-      body += `- ${codeSpan(file.target)} (${attemptsText(file.run)}${flagged})\n`;
+      body += `- ${inertText(file.target)} (${attemptsText(file.run)}${flagged})\n`;
     }
     body += '\n';
   }
@@ -94,7 +95,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
     body += `### 🚨 Possible App Bugs\n\n`;
     body += `These fail in a way the self-healer judged a likely bug in the app, not in the test, so it did not change them. ${fate}:\n\n`;
     for (const file of bugs) {
-      body += `- ${codeSpan(file.target)}\n`;
+      body += `- ${inertText(file.target)}\n`;
       if (file.run?.reasoning) body += detailsBlock('Why', file.run.reasoning);
       if (file.run?.error) body += detailsBlock('Error', file.run.error);
     }
@@ -107,7 +108,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
     body += `These failed when run and were not healed. ${fate}; fix them before relying on them:\n\n`;
     for (const file of failing) {
       const tried = file.run?.attempts ? ` (${attemptsText(file.run)})` : '';
-      body += `- ${codeSpan(file.target)}${tried}\n`;
+      body += `- ${inertText(file.target)}${tried}\n`;
       if (file.run?.error) body += detailsBlock('Error', file.run.error);
     }
     body += '\n';
@@ -118,7 +119,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
     body += `### ⏸️ Converted Specs Not Run\n\n`;
     body += `Nothing answered at the app, so these were not checked or healed. ${fate}:\n\n`;
     for (const file of notRun) {
-      body += `- ${codeSpan(file.target)}\n`;
+      body += `- ${inertText(file.target)}\n`;
       if (file.run?.error) body += detailsBlock('Error', file.run.error);
     }
     body += '\n';
@@ -132,7 +133,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   if (reviewFiles.length + existingToReview.length > 0) {
     body += `### ⚠️ Items Needing Manual Review\n\n`;
     for (const file of [...reviewFiles, ...existingToReview]) {
-      body += `- **${codeSpan(file.target)}**\n`;
+      body += `- **${inertText(file.target)}**\n`;
       for (const note of isExisting(file) ? leftovers(file.code).notes : file.notes) {
         body += `  - ${note}\n`;
       }
@@ -145,7 +146,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
     body += `A file was already at each of these paths: one you wrote, or one an earlier run converted. GreenCI did not change it, also when its Cypress test has changed since, and ran it if this run's checkout has it. To convert a test again, delete its Playwright file and run the migration again:\n\n`;
     for (const file of skipped) {
       const result = file.run ? runLabel(file.run) : file.notes[0];
-      body += `- ${codeSpan(file.target)} (from ${codeSpan(file.source)}): ${result}\n`;
+      body += `- ${inertText(file.target)} (from ${inertText(file.source)}): ${result}\n`;
       if (file.run?.error) body += detailsBlock('Error', file.run.error);
     }
     body += '\n';
@@ -156,7 +157,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   if (failedFiles.length > 0) {
     body += `### ❌ Failed Conversions\n\n`;
     for (const file of failedFiles) {
-      body += `- **${codeSpan(file.source)}**: ${noteText(file, file.notes.join('; '))}\n`;
+      body += `- **${inertText(file.source)}**: ${noteText(file, file.notes.join('; '))}\n`;
     }
     body += '\n';
   }
@@ -186,7 +187,7 @@ function clearedByHeal(file: MigrationResult): boolean {
 
 /** A failure's note holds error text, which can quote a file name. */
 function noteText(file: MigrationResult, note: string): string {
-  return file.status === 'failed' ? codeSpan(note) : note;
+  return file.status === 'failed' ? inertText(note) : note;
 }
 
 function runLabel(run: MigrationRun | undefined): string {
@@ -209,18 +210,4 @@ function runLabel(run: MigrationRun | undefined): string {
 function attemptsText(run: MigrationRun | undefined): string {
   const n = run?.attempts ?? 0;
   return `${n} attempt${n === 1 ? '' : 's'}`;
-}
-
-/**
- * First lines of a text (an error, the healer's reasoning), folded and kept
- * inside the list item: every line indented, and a fence longer than any
- * backtick run in the text so it cannot close the block early.
- */
-function detailsBlock(summary: string, text: string): string {
-  const lines = text.split(/\r\n?|\n/).slice(0, 5);
-  let longest = 0;
-  for (const run of lines.join('\n').match(/`+/g) ?? []) longest = Math.max(longest, run.length);
-  const fence = '`'.repeat(Math.max(3, longest + 1));
-  const indented = lines.map((l) => `  ${l}`).join('\n');
-  return `  <details><summary>${summary}</summary>\n\n  ${fence}\n${indented}\n  ${fence}\n  </details>\n\n`;
 }

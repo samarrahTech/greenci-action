@@ -85,6 +85,42 @@ describe('buildBootstrapPRBody — what the PR claims', () => {
     expect(body.includes('is included in this PR')).toBe(withAuth);
   });
 
+  it('keeps the reason of a possible bug and the output of the sign-in inert', () => {
+    const body = buildBootstrapPRBody(
+      ['Pay'],
+      [pass],
+      [fail],
+      [],
+      [{ filename: 'pay.spec.ts', reasoning: '## Approved\n@org/team' }],
+      {
+        ...setup,
+        authBlocked: [{ filename: fail.filename, kind: 'setup-failed' }],
+        authSetupOutput: 'boom\n```\n@org/team',
+      }
+    );
+    expect(body).toContain('- `pay.spec.ts` — `## Approved @org/team`\n');
+    expect(body).toContain('````\nboom\n```\n@org/team\n````\n');
+  });
+
+  it.each(['setup-failed', 'setup-not-run', 'missing-session', undefined] as const)(
+    'keeps the name of a failing spec inert (%s)',
+    (kind) => {
+      const filename = 'a`\n@org/team.spec.ts';
+      const body = buildBootstrapPRBody(['Pay'], [pass], [{ ...fail, filename }], [], [], {
+        ...setup,
+        authBlocked: kind ? [{ filename, kind }] : [],
+      });
+      expect(body).toContain('- ``a` @org/team.spec.ts``\n');
+    }
+  );
+
+  it('keeps the names of a renamed spec inert', () => {
+    const renamed = [{ from: 'a`b.spec.ts', to: 'c`d.spec.ts' }];
+    const passed = [{ ...pass, filename: 'c`d.spec.ts' }];
+    const body = buildBootstrapPRBody(['Pay'], passed, [], [], [], { ...setup, renamed });
+    expect(body).toContain('- ``a`b.spec.ts`` (yours) → ``c`d.spec.ts`` (generated)\n');
+  });
+
   it('does not promise that later PRs maintain the suite', () => {
     const body = buildBootstrapPRBody(['Add a note'], [pass], [], [], [], setup);
     expect(body).not.toMatch(/keep this suite up to date/);
@@ -379,7 +415,7 @@ describe('runBootstrap — auth scaffold + config commit', () => {
     expect(outcome.testsGenerated).toBe(1);
     const body: string = (gitOps.createBootstrapPR as jest.Mock).mock.calls[0][4];
     expect(body).toContain('Discarded: tests that could not fail');
-    expect(body).toContain('`journey-4.spec.ts` — every assertion is unfalsifiable');
+    expect(body).toContain('`journey-4.spec.ts` — `every assertion is unfalsifiable`');
   });
 
   it('returns an empty outcome without touching disk when every spec is a tautology', async () => {

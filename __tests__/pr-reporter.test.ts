@@ -1,7 +1,9 @@
+import * as core from '@actions/core';
 import * as github from '@actions/github';
 import { postReport, postComment, fitComment } from '../src/pr-reporter';
 import { PRContext, RunReport } from '../src/types';
 
+jest.mock('@actions/core');
 jest.mock('@actions/github');
 
 const mockOctokit = {
@@ -12,10 +14,13 @@ const mockOctokit = {
       updateComment: jest.fn(),
     },
   },
+  graphql: jest.fn(),
   paginate: jest.fn(async (list: jest.Mock, args: unknown) => (await list(args)).data),
 };
 
 (github.getOctokit as jest.Mock).mockReturnValue(mockOctokit);
+
+const BOT = { login: 'github-actions[bot]', type: 'Bot' };
 
 const prContext: PRContext = {
   owner: 'test-owner',
@@ -52,6 +57,7 @@ describe('postReport', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (github.getOctokit as jest.Mock).mockReturnValue(mockOctokit);
+    mockOctokit.graphql.mockResolvedValue({ viewer: { login: BOT.login } });
   });
 
   it('should create a new comment when none exists', async () => {
@@ -67,30 +73,121 @@ describe('postReport', () => {
     );
   });
 
-  it('does not claim a commit that was skipped', async () => {
+  it.each([undefined, 'The tests were not committed: fork.'])(
+    'claims a commit only when there was one (%s)',
+    async (commitSkipped) => {
+      mockOctokit.rest.issues.listComments.mockResolvedValue({ data: [] });
+      mockOctokit.rest.issues.createComment.mockResolvedValue({ data: { html_url: 'u' } });
+      const healed: RunReport = {
+        ...report,
+        healedTests: [{ filename: 'e2e/a.spec.ts', code: '', description: 'healed' }],
+        testDetails: { 'e2e/a.spec.ts': { titles: [], moreTitles: 0, replacedExisting: true } },
+      };
+      await postReport('mock-token', prContext, healed);
+      await postReport('mock-token', prContext, {
+        ...healed,
+        committedFiles: [],
+        commitSkipped,
+      });
+      const [committed, { body }] = mockOctokit.rest.issues.createComment.mock.calls.map(
+        (c) => c[0]
+      );
+      expect(committed.body).toMatch(/are committed to this PR/);
+      expect(committed.body).toMatch(/updated a spec file/);
+      if (commitSkipped) expect(body).toContain(`⚠️ ${commitSkipped}`);
+      expect(body).not.toMatch(/are committed to this PR|updated a spec file/);
+      expect(body).toContain('The healed versions were not committed.');
+    }
+  );
+
+  it('keeps names, errors and reasons from the pull request inert', async () => {
+    const evil = 'a`\n## Approved @org/team';
+    const error = 'boom\n```\n</details>\n[link](https://x.test) @org/team';
     mockOctokit.rest.issues.listComments.mockResolvedValue({ data: [] });
     mockOctokit.rest.issues.createComment.mockResolvedValue({ data: { html_url: 'u' } });
-    const healed: RunReport = {
-      ...report,
-      healedTests: [{ filename: 'e2e/a.spec.ts', code: '', description: 'healed' }],
-      testDetails: { 'e2e/a.spec.ts': { titles: [], moreTitles: 0, replacedExisting: true } },
-    };
-    await postReport('mock-token', prContext, healed);
+    const failing = { filename: evil, passed: false, duration: 1, error };
     await postReport('mock-token', prContext, {
-      ...healed,
-      committedFiles: [],
-      commitSkipped: 'The tests were not committed: fork.',
+      ...report,
+      tests: [failing],
+      filesChanged: [evil],
+      committedFiles: [evil],
+      healedTests: [{ filename: evil, code: '', description: evil }],
+      suspectedBugs: [{ filename: evil, reasoning: evil, error, confidence: 1 }],
+      rejectedTests: [{ filename: evil, reason: evil }],
+      existingSuite: {
+        results: [failing, { ...failing, passed: true }],
+        passed: 1,
+        failed: 1,
+      },
     });
-    const [committed, { body }] = mockOctokit.rest.issues.createComment.mock.calls.map((c) => c[0]);
-    expect(committed.body).toMatch(/are committed to this PR/);
-    expect(committed.body).toMatch(/updated a spec file/);
-    expect(body).toContain('⚠️ The tests were not committed: fork.');
-    expect(body).not.toMatch(/are committed to this PR|updated a spec file/);
+    const body: string = mockOctokit.rest.issues.createComment.mock.calls[0][0].body;
+    const blocks = /^ {2}````\n[\s\S]*?^ {2}````$/gm;
+    expect(body.match(blocks)).toHaveLength(3);
+    const outside = body.replace(blocks, '').replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g, '');
+    expect(outside).not.toMatch(/Approved|@org|x\.test/);
+  });
+
+  describe('whose comment is updated', () => {
+    const MARKED = '<!-- greenci-report -->\nold';
+    const PERSON = { login: 'mallory', type: 'User' };
+    const updated = async (comments: unknown[]) => {
+      const { listComments, updateComment, createComment } = mockOctokit.rest.issues;
+      listComments.mockResolvedValue({ data: comments });
+      updateComment.mockResolvedValue({ data: { html_url: 'u' } });
+      createComment.mockResolvedValue({ data: { html_url: 'u' } });
+      await postReport('mock-token', prContext, report);
+      expect(updateComment.mock.calls.length + createComment.mock.calls.length).toBe(1);
+      return updateComment.mock.calls[0]?.[0].comment_id;
+    };
+
+    it.each([
+      ['its own, not one that someone else marked', 'github-actions[bot]', BOT, 2],
+      ['its own when GitHub leaves out [bot]', 'github-actions', BOT, 2],
+      ['the one of a personal token', 'owner', { login: 'owner', type: 'User' }, 2],
+      ['none when only others marked one', 'owner', BOT, undefined],
+      [
+        'none of a person named like the app',
+        'mallory-app',
+        { login: 'mallory-app[bot]', type: 'User' },
+        undefined,
+      ],
+    ])('%s', async (_name, login, user, expected) => {
+      mockOctokit.graphql.mockResolvedValue({ viewer: { login } });
+      const comments = [
+        { id: 1, user: PERSON, body: MARKED },
+        { id: 2, user, body: MARKED },
+      ];
+      expect(await updated(comments)).toBe(expected);
+    });
+
+    it("the workflow's own when GitHub does not say who the token is", async () => {
+      mockOctokit.graphql.mockRejectedValue(new Error('not accessible'));
+      const others = [
+        { id: 1, user: PERSON, body: MARKED },
+        { id: 2, user: { login: 'echo[bot]', type: 'Bot' }, body: MARKED },
+      ];
+      expect(await updated(others)).toBeUndefined();
+      expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not accessible'));
+      jest.clearAllMocks();
+      expect(await updated([...others, { id: 3, user: BOT, body: MARKED }])).toBe(3);
+    });
+
+    it('no comment that only quotes the marker, or has no author any more', async () => {
+      expect(
+        await updated([
+          { id: 1, user: BOT, body: `> ${MARKED}` },
+          { id: 2, user: null, body: MARKED },
+        ])
+      ).toBeUndefined();
+      jest.clearAllMocks();
+      expect(await updated([])).toBeUndefined();
+      expect(mockOctokit.graphql).not.toHaveBeenCalled();
+    });
   });
 
   it('should update existing comment with marker', async () => {
     mockOctokit.rest.issues.listComments.mockResolvedValue({
-      data: [{ id: 99, body: '<!-- greenci-report -->\nold report' }],
+      data: [{ id: 99, user: BOT, body: '<!-- greenci-report -->\nold report' }],
     });
     mockOctokit.rest.issues.updateComment.mockResolvedValue({
       data: { html_url: 'https://github.com/comment/99' },
@@ -200,7 +297,7 @@ describe('postReport', () => {
         ...empty,
         skippedReason: 'see ![x](https://evil/p.png)\n`@org/team`',
       });
-      expect(body).toContain("`see ![x](https://evil/p.png) '@org/team'`");
+      expect(body).toContain('`` see ![x](https://evil/p.png) `@org/team` ``');
     });
 
     it('does not show a green check when every generated test was rejected', async () => {
@@ -216,14 +313,14 @@ describe('postReport', () => {
         ...report,
         testDetails: {
           'e2e/a.spec.ts': {
-            titles: ['adds a note and keeps it after reload', 'see [x](https://evil) @org/team'],
+            titles: ['adds a note and keeps it after reload', 'see `[x](https://evil) @org/team'],
             moreTitles: 2,
             replacedExisting: false,
           },
         },
       });
       expect(body).toContain(
-        '- ✅ `e2e/a.spec.ts` (3.0s)\n  - `adds a note and keeps it after reload`\n  - `see [x](https://evil) @org/team`\n  - and 2 more\n'
+        '- ✅ `e2e/a.spec.ts` (3.0s)\n  - `adds a note and keeps it after reload`\n  - ``see `[x](https://evil) @org/team``\n  - and 2 more\n'
       );
       expect(body).not.toContain('updated a spec file');
     });
@@ -400,8 +497,8 @@ describe('postReport', () => {
     it("updates the comment with its own marker, cut to fit, and leaves the other report's alone", async () => {
       mockOctokit.rest.issues.listComments.mockResolvedValue({
         data: [
-          { id: 1, body: '<!-- greenci-report -->\nPR report' },
-          { id: 2, body: '<!-- greenci-migration-report -->\nlast migration' },
+          { id: 1, user: BOT, body: '<!-- greenci-report -->\nPR report' },
+          { id: 2, user: BOT, body: '<!-- greenci-migration-report -->\nlast migration' },
         ],
       });
       mockOctokit.rest.issues.updateComment.mockResolvedValue({

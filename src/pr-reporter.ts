@@ -1,6 +1,8 @@
+import * as core from '@actions/core';
 import * as github from '@actions/github';
 import { PRContext, RunReport } from './types';
 import { renderRejectedSection } from './assertion-lint';
+import { detailsBlock, inertText } from './text';
 
 const COMMENT_MARKER = '<!-- greenci-report -->';
 /** Test titles listed across the whole comment, to stay far below GitHub's 65,536-character limit. */
@@ -16,7 +18,9 @@ export async function postReport(
 
 /**
  * Post a report comment cut to fit GitHub's limit, or update the one an
- * earlier run posted (found by its marker). Returns the comment's URL.
+ * earlier run posted: it starts with the marker, and the token's own account
+ * wrote it. Anyone can write the marker, and the author of a comment can edit
+ * it later. Returns the comment's URL.
  */
 export async function postComment(
   token: string,
@@ -35,7 +39,11 @@ export async function postComment(
     per_page: 100,
   });
 
-  const existingComment = comments.find((c) => c.body?.includes(marker));
+  const candidates = comments.filter((c) => c.body?.startsWith(marker));
+  const own = candidates.length > 0 ? await ownLogin(octokit) : '';
+  const existingComment = candidates.find(
+    ({ user }) => user?.login === own || (user?.type === 'Bot' && user.login === `${own}[bot]`)
+  );
 
   if (existingComment) {
     const { data } = await octokit.rest.issues.updateComment({
@@ -57,6 +65,23 @@ export async function postComment(
   return data.html_url;
 }
 
+/**
+ * The account the token writes as; the workflow's own when GitHub does not say.
+ * GraphQL, because the REST endpoint refuses the workflow's own token.
+ */
+async function ownLogin(octokit: ReturnType<typeof github.getOctokit>): Promise<string> {
+  try {
+    const { viewer } = await octokit.graphql<{ viewer: { login: string } }>('{ viewer { login } }');
+    return viewer.login;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : err;
+    core.warning(
+      `Could not ask GitHub which account this token is, so the report may be a new comment: ${reason}`
+    );
+    return 'github-actions[bot]';
+  }
+}
+
 /** GitHub rejects a comment body over 65,536 characters; then the PR would get no report at all. */
 const MAX_COMMENT = 65_000;
 
@@ -68,18 +93,10 @@ export function fitComment(body: string): string {
   return body.slice(0, cut > 0 ? cut : MAX_COMMENT - note.length) + note;
 }
 
-/** One-line code span: markdown, HTML and mentions inside it render as text. */
-export function inertText(text: string): string {
-  const oneLine = text
-    .replace(/[\r\n]+/g, ' ')
-    .replace(/`/g, "'")
-    .trim();
-  return '`' + oneLine + '`';
-}
-
 function buildReportBody(report: RunReport): string {
   const hasSuspectedBugs = (report.suspectedBugs?.length ?? 0) > 0;
   const suite = report.existingSuite;
+  const committed = report.committedFiles.length > 0;
   const statusEmoji = hasSuspectedBugs
     ? '🚨'
     : report.generationError ||
@@ -100,11 +117,8 @@ function buildReportBody(report: RunReport): string {
     body += `### 🚨 Possible App Regressions Detected\n\n`;
     body += `The self-healer declined to "fix" ${report.suspectedBugs.length} failing test(s) because the failure looks like a real application bug, not a test problem:\n\n`;
     for (const bug of report.suspectedBugs) {
-      body += `- \`${bug.filename}\` — ${bug.reasoning}\n`;
-      if (bug.error) {
-        const errorPreview = bug.error.split('\n').slice(0, 5).join('\n');
-        body += `  <details><summary>Error output</summary>\n\n  \`\`\`\n  ${errorPreview}\n  \`\`\`\n  </details>\n`;
-      }
+      body += `- ${inertText(bug.filename)} — ${inertText(bug.reasoning)}\n`;
+      if (bug.error) body += detailsBlock('Error output', bug.error);
     }
     body += `\nPlease review these before merging.\n\n`;
   }
@@ -147,10 +161,10 @@ function buildReportBody(report: RunReport): string {
       // Only a passing spec can reach the branch; a failing rewrite stays on
       // the runner and the file in the repo is untouched.
       const replaced =
-        test.passed && detail?.replacedExisting && !report.commitSkipped
+        test.passed && detail?.replacedExisting && committed
           ? ' ♻️ **updated a spec file that was already in the repo**'
           : '';
-      body += `- ${icon} \`${test.filename}\` (${dur}s)${replaced}\n`;
+      body += `- ${icon} ${inertText(test.filename)} (${dur}s)${replaced}\n`;
       // What the spec claims to check, so the reviewer can judge it without
       // opening the file. Titles are model output: inert text only. Capped
       // overall so a large run stays under GitHub's comment size limit.
@@ -163,7 +177,7 @@ function buildReportBody(report: RunReport): string {
       } else if (detail && detail.titles.length > 0) {
         titlesOmitted = true;
       }
-      if (!test.passed && test.error) body += errorDetails(test.error);
+      if (!test.passed && test.error) body += detailsBlock('Error', test.error);
     }
     if (titlesOmitted)
       body += '\nTest titles of the remaining specs are left out to keep this comment short.\n';
@@ -177,11 +191,11 @@ function buildReportBody(report: RunReport): string {
     body += `### 🔧 Self-Healed Tests\n\n`;
     for (const healedTest of report.healedTests) {
       const reason = healedTest.verdict?.reasoning || healedTest.description;
-      body += `- \`${healedTest.filename}\` — ${reason}\n`;
+      body += `- ${inertText(healedTest.filename)} — ${inertText(reason)}\n`;
     }
-    body += report.commitSkipped
-      ? '\n'
-      : `\nHealed tests are committed to this PR — review the diff like any other change.\n\n`;
+    body += committed
+      ? `\nHealed tests are committed to this PR — review the diff like any other change.\n\n`
+      : '\nThe healed versions were not committed.\n\n';
   }
 
   // Tautologies dropped before running — say so, or the count looks lower
@@ -194,7 +208,7 @@ function buildReportBody(report: RunReport): string {
   if (report.committedFiles.length > 0) {
     body += `### 📝 Committed Files\n\n`;
     for (const file of report.committedFiles) {
-      body += `- \`${file}\`\n`;
+      body += `- ${inertText(file)}\n`;
     }
     body += '\n';
   }
@@ -203,7 +217,7 @@ function buildReportBody(report: RunReport): string {
   if (report.filesChanged.length > 0) {
     body += `<details><summary>📂 Files Analyzed (${report.filesChanged.length})</summary>\n\n`;
     for (const file of report.filesChanged) {
-      body += `- \`${file}\`\n`;
+      body += `- ${inertText(file)}\n`;
     }
     body += `</details>\n\n`;
   }
@@ -212,12 +226,6 @@ function buildReportBody(report: RunReport): string {
   body += `*Generated by [GreenCI](https://greenci.ai) 🌱*\n`;
 
   return body;
-}
-
-/** First lines of a failure, folded. */
-function errorDetails(error: string): string {
-  const errorPreview = error.split('\n').slice(0, 5).join('\n');
-  return `  <details><summary>Error</summary>\n\n  \`\`\`\n  ${errorPreview}\n  \`\`\`\n  </details>\n\n`;
 }
 
 /** Failing committed specs listed with their error, then by name only, then left out. */
@@ -239,8 +247,8 @@ function renderExistingSuite(suite: NonNullable<RunReport['existingSuite']>): st
   body += skippedNote;
   const failing = suite.results.filter((x) => !x.passed);
   failing.slice(0, MAX_SUITE_NAMES).forEach((r, i) => {
-    body += `- ❌ \`${r.filename}\` (${(r.duration / 1000).toFixed(1)}s)\n`;
-    if (r.error && i < MAX_SUITE_FAILURES_WITH_ERROR) body += errorDetails(r.error);
+    body += `- ❌ ${inertText(r.filename)} (${(r.duration / 1000).toFixed(1)}s)\n`;
+    if (r.error && i < MAX_SUITE_FAILURES_WITH_ERROR) body += detailsBlock('Error', r.error);
   });
   if (failing.length > MAX_SUITE_NAMES) {
     body += `- and ${failing.length - MAX_SUITE_NAMES} more failing spec(s), see the workflow log\n`;
@@ -252,7 +260,7 @@ function renderExistingSuite(suite: NonNullable<RunReport['existingSuite']>): st
   const passing = suite.results.filter((x) => x.passed);
   if (passing.length > 0) {
     body += `<details><summary>Passing (${passing.length})</summary>\n\n`;
-    for (const r of passing.slice(0, MAX_SUITE_NAMES)) body += `- ✅ \`${r.filename}\`\n`;
+    for (const r of passing.slice(0, MAX_SUITE_NAMES)) body += `- ✅ ${inertText(r.filename)}\n`;
     if (passing.length > MAX_SUITE_NAMES)
       body += `- and ${passing.length - MAX_SUITE_NAMES} more\n`;
     body += `</details>\n\n`;

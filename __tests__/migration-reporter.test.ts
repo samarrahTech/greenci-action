@@ -42,19 +42,19 @@ describe('buildMigrationReportBody', () => {
   });
 
   it.each(['healed', 'app-bug', 'failing', 'not-run'] as const)(
-    'does not claim a commit that was skipped (%s)',
+    'claims a commit only when there was one (%s)',
     (outcome) => {
       const files = [{ ...baseReport.files[0], run: { outcome, attempts: 1 } }];
-      expect(buildMigrationReportBody({ ...baseReport, files })).toMatch(
-        /committed as|committed file/
-      );
-      const body = buildMigrationReportBody({
-        ...baseReport,
-        files,
-        commitSkipped: 'The tests were not committed: fork.',
-      });
-      expect(body).toContain('⚠️ The tests were not committed: fork.');
-      expect(body).not.toMatch(/committed as|committed file/);
+      const claim = /committed as|committed file/;
+      const body = (more: Partial<MigrationReport>) =>
+        buildMigrationReportBody({ ...baseReport, files, ...more });
+      expect(body({ committedFiles: ['e2e/login.spec.ts'] })).toMatch(claim);
+      expect(body({})).not.toMatch(claim);
+      expect(body({ committedFiles: [] })).not.toMatch(claim);
+      expect(body({ commitError: 'Not accessible' })).not.toMatch(claim);
+      const skipped = body({ commitSkipped: 'The tests were not committed: fork.' });
+      expect(skipped).toContain('⚠️ The tests were not committed: fork.');
+      expect(skipped).not.toMatch(claim);
     }
   );
 
@@ -256,9 +256,11 @@ describe('buildMigrationReportBody', () => {
   it('keeps a multi-line error with backticks inside its block', () => {
     const body = buildMigrationReportBody({
       ...baseReport,
-      files: [file('e2e/a.spec.ts', { outcome: 'failing', error: 'line one\n```\nline three' })],
+      files: [
+        file('e2e/a.spec.ts', { outcome: 'failing', error: 'line one\n```\nline three\n4\n5\n6' }),
+      ],
     });
-    expect(body).toContain('  ````\n  line one\n  ```\n  line three\n  ````\n');
+    expect(body).toContain('  ````\n  line one\n  ```\n  line three\n  4\n  5\n  ````\n');
   });
 
   it('lists existing files it left alone, and says nothing about them otherwise', () => {
@@ -329,7 +331,12 @@ describe('buildMigrationReportBody', () => {
       ],
     });
     expect(body).not.toMatch(/^## Approved/m);
-    expect(body).toContain("`a' ## Approved \\| @org/team.cy.ts`");
+    const row = '``a` ## Approved \\| @org/team.cy.ts``';
+    expect(body).toContain(`| ${row} | ${row} |`);
+    expect(body).toContain('``Conversion error: a` ## Approved \\| @org/team.cy.ts`` |\n');
+    expect(body).toContain(
+      '- **``a` ## Approved | @org/team.cy.ts``**: ``Conversion error: a` ## Ap'
+    );
     expect(body).toContain('  x\n  @org/team\n');
   });
 });

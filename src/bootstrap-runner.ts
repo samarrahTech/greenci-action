@@ -39,6 +39,7 @@ import { healFailedTests } from './self-healer';
 import { emptyChangeContext } from './context-builder';
 import { createBootstrapPR, unchangedOnDefaultBranch, type FileToCommit } from './git-ops';
 import { resolveTestPath } from './safe-paths';
+import { codeBlock, inertText } from './text';
 import { rejectTautologies, renderRejectedSection, type RejectedTest } from './assertion-lint';
 
 export interface BootstrapOutcome {
@@ -382,7 +383,7 @@ export function buildBootstrapPRBody(
   if (suspectedBugs.length > 0) {
     body += '### 🚨 Possible app bugs found during bootstrap\n';
     for (const bug of suspectedBugs) {
-      body += `- \`${bug.filename}\` — ${bug.reasoning}\n`;
+      body += `- ${inertText(bug.filename)} — ${inertText(bug.reasoning)}\n`;
     }
     body += '\n';
   }
@@ -395,8 +396,9 @@ export function buildBootstrapPRBody(
     body +=
       'These journeys produced a file with the same name as a test already in your repo. GreenCI never overwrites your tests, so the new one was committed alongside it. Diff the pair and keep the one you prefer:\n\n';
     body +=
-      renamedCommitted.map((r) => `- \`${r.from}\` (yours) → \`${r.to}\` (generated)`).join('\n') +
-      '\n\n';
+      renamedCommitted
+        .map((r) => `- ${inertText(r.from)} (yours) → ${inertText(r.to)} (generated)`)
+        .join('\n') + '\n\n';
   }
 
   body += renderRejectedSection(setup.rejected);
@@ -410,7 +412,7 @@ export function buildBootstrapPRBody(
 
   if (signInFailed.length > 0) {
     body += '### 🔐 ' + signInFailed.length + ' journey(s) blocked: sign-in did not complete\n';
-    body += signInFailed.map((a) => `- \`${a.filename}\``).join('\n') + '\n\n';
+    body += signInFailed.map((a) => `- ${inertText(a.filename)}`).join('\n') + '\n\n';
     body +=
       'The login setup (`' +
       setup.testDir +
@@ -421,9 +423,9 @@ export function buildBootstrapPRBody(
     body += '- Sign-in is genuinely broken — worth checking by hand\n\n';
     if (setup.authSetupOutput) {
       body +=
-        'The sign-in step (“Signing in via auth.setup.ts” in the workflow log) failed with:\n\n```\n' +
-        setup.authSetupOutput.trim().substring(0, 1200) +
-        '\n```\n\n';
+        'The sign-in step (“Signing in via auth.setup.ts” in the workflow log) failed with:\n\n' +
+        codeBlock(setup.authSetupOutput.trim().substring(0, 1200)) +
+        '\n';
     } else {
       body += 'The exact error is in the workflow log under the `[setup]` project. ';
     }
@@ -432,7 +434,7 @@ export function buildBootstrapPRBody(
 
   if (notRun.length > 0) {
     body += '### 🔐 ' + notRun.length + ' journey(s) blocked: no signed-in session was available\n';
-    body += notRun.map((a) => `- \`${a.filename}\``).join('\n') + '\n\n';
+    body += notRun.map((a) => `- ${inertText(a.filename)}`).join('\n') + '\n\n';
     body +=
       '`TEST_USER_EMAIL` / `TEST_USER_PASSWORD` are set, but no `playwright/.auth/user.json` session existed when these specs ran.\n\n';
     if (setup.authSetupStatus === 'no-session-file') {
@@ -461,7 +463,7 @@ export function buildBootstrapPRBody(
 
   if (needsCreds.length > 0) {
     body += '### 🔐 ' + needsCreds.length + ' journey(s) need login credentials\n';
-    body += needsCreds.map((a) => `- \`${a.filename}\``).join('\n') + '\n\n';
+    body += needsCreds.map((a) => `- ${inertText(a.filename)}`).join('\n') + '\n\n';
     const file = `\`${setup.testDir}/auth.setup.ts\``;
     body += setup.withAuth
       ? `A ready-made login setup (${file}) is included in this PR. To activate these tests:\n\n`
@@ -479,7 +481,7 @@ export function buildBootstrapPRBody(
 
   if (otherFailed.length > 0) {
     body += '### Failing tests (see the workflow log)\n';
-    body += otherFailed.map((f) => `- \`${f.filename}\``).join('\n') + '\n\n';
+    body += otherFailed.map((f) => `- ${inertText(f.filename)}`).join('\n') + '\n\n';
     body +=
       'Common causes: pages that need seeded data, or flows the captured pages did not cover.\n\n';
   }

@@ -12,6 +12,7 @@
  * unfalsifiable by construction.
  */
 
+import { inertText } from './text';
 import type { GeneratedTest } from './types';
 
 export interface VacuousAssertion {
@@ -177,7 +178,8 @@ export function renderRejectedSection(rejected: RejectedTest[] | undefined): str
   body +=
     'GreenCI checks every generated test for at least one assertion a real page could falsify. ' +
     'These had none, so they were not written — a test that is always green only inflates the count:\n\n';
-  body += rejected.map((r) => `- \`${r.filename}\` — ${r.reason}`).join('\n') + '\n\n';
+  body +=
+    rejected.map((r) => `- ${inertText(r.filename)} — ${inertText(r.reason)}`).join('\n') + '\n\n';
   return body;
 }
 
