@@ -163,7 +163,7 @@ async function run(): Promise<void> {
 
     const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
     const state: RunState = {};
-    startSpecTraces(config);
+    startSpecTraces(workDir, config);
     let report: RunReport;
     if (testableFiles.length === 0) {
       core.info(

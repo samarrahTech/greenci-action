@@ -35943,7 +35943,7 @@ async function run() {
         }
         const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
         const state = {};
-        (0, spec_traces_1.startSpecTraces)(config);
+        (0, spec_traces_1.startSpecTraces)(workDir, config);
         let report;
         if (testableFiles.length === 0) {
             core.info('No testable files changed. Skipping test generation; running the committed suite.');
@@ -39668,6 +39668,19 @@ const fs = __importStar(__nccwpck_require__(9896));
 const os = __importStar(__nccwpck_require__(857));
 const path = __importStar(__nccwpck_require__(6928));
 const safe_paths_1 = __nccwpck_require__(3);
+/**
+ * Writes the names of the projects that another one needs, such as a sign-in,
+ * next to itself. Playwright's own report does not have them, and what ran
+ * together with a spec does not tell when the spec cannot be loaded.
+ */
+const NEEDED_PROJECTS = 'needed-projects.json';
+const NEEDED_PROJECTS_REPORTER = `module.exports = class {
+  onBegin(config) {
+    const needed = config.projects.flatMap((p) => [...(p.dependencies ?? []), p.teardown]);
+    require('fs').writeFileSync(__dirname + '/${NEEDED_PROJECTS}', JSON.stringify(needed));
+  }
+};
+`;
 /** Null while the traces of this run are not uploaded. */
 let collection = null;
 /**
@@ -39675,17 +39688,26 @@ let collection = null;
  * and a project, which an upload needs: without them the repo's own output
  * folder stays in use.
  */
-function startSpecTraces(config) {
+function startSpecTraces(workDir, config) {
     removeSpecResults();
     if (!config.apiKey || !config.projectId)
         return;
     try {
         const parent = (0, safe_paths_1.realPathOrSelf)(process.env.RUNNER_TEMP || os.tmpdir());
         const dir = fs.mkdtempSync(path.join(parent, 'greenci-playwright-'));
-        collection = { dir, traces: new Map(), dependencies: new Set() };
+        fs.writeFileSync(path.join(dir, 'projects.cjs'), NEEDED_PROJECTS_REPORTER);
+        collection = { dir, traces: new Map() };
     }
     catch (err) {
         core.warning(`Traces are not uploaded: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+    }
+    try {
+        // A test can write into Playwright's usual folder, which is there in the repo's own runs.
+        fs.mkdirSync(path.join(workDir, 'test-results'), { recursive: true });
+    }
+    catch {
+        // Then such a test says so.
     }
 }
 /**
@@ -39695,11 +39717,7 @@ function startSpecTraces(config) {
 function specTraces() {
     if (!collection)
         return null;
-    const { dir, traces, dependencies } = collection;
-    const files = [...traces]
-        .filter(([file]) => !/\.setup\./.test(path.basename(file)) && !dependencies.has(file))
-        .flatMap(([, found]) => found);
-    return { dir: path.join(dir, 'specs'), files };
+    return { dir: path.join(collection.dir, 'specs'), files: [...collection.traces.values()].flat() };
 }
 /** Call it when the traces are uploaded. */
 function removeSpecResults() {
@@ -39725,34 +39743,48 @@ function traceSignIn() {
 function traceSpec(workDir, config, spec) {
     if (!collection)
         return undefined;
-    const { dir, traces, dependencies } = collection;
+    const { dir, traces } = collection;
     const name = path.relative(path.resolve(workDir, config.testDir), spec);
     const output = path.join(dir, 'specs', name);
     const report = path.join(dir, 'report.json');
     return {
         output,
-        reporter: 'line,json',
+        reporter: `line,json,${path.join(dir, 'projects.cjs')}`,
         args: [`--output=${output}`],
         env: { PLAYWRIGHT_JSON_OUTPUT_FILE: report, PLAYWRIGHT_JSON_OUTPUT_NAME: report },
         done: () => {
             const file = (0, safe_paths_1.realPathOrSelf)(spec);
-            const result = readReport(report, file, output);
-            traces.set(file, result.traces);
-            for (const other of result.dependencies)
-                dependencies.add(other);
-            // The next run must not be read from this report.
-            fs.rmSync(report, { force: true });
+            const needed = path.join(dir, NEEDED_PROJECTS);
+            traces.set(file, tracesInReport(report, needed, file, output));
+            // The next run must not be read from these.
+            for (const read of [report, needed])
+                fs.rmSync(read, { force: true });
         },
     };
 }
 /**
- * The traces Playwright reports for the failing and flaky tests of the spec,
- * and the other files in its run, which the spec depends on.
+ * The traces Playwright reports for the failing and flaky tests of the spec.
+ * None for a sign-in: a setup file by its name, or a file of a project that
+ * another one needs.
  */
-function readReport(report, spec, output) {
-    const tracesOf = (suite) => [
-        ...(suite.specs ?? [])
-            .flatMap((entry) => entry.tests ?? [])
+function tracesInReport(report, needed, spec, output) {
+    const testsOf = (suite) => [
+        ...(suite.specs ?? []).flatMap((entry) => entry.tests ?? []),
+        ...(suite.suites ?? []).flatMap(testsOf),
+    ];
+    try {
+        const { config, suites } = JSON.parse(fs.readFileSync(report, 'utf-8'));
+        const neededProjects = JSON.parse(fs.readFileSync(needed, 'utf-8'));
+        const tests = suites
+            // Its run can include files that the spec depends on.
+            .filter((suite) => (0, safe_paths_1.realPathOrSelf)(path.resolve(config.rootDir, suite.file ?? '')) === spec)
+            .flatMap(testsOf);
+        if (/\.setup\./.test(path.basename(spec)) ||
+            tests.some((test) => neededProjects.includes(test.projectName ?? ''))) {
+            core.info('🔐 A sign-in can be in the trace of this file, so no trace of it is uploaded');
+            return [];
+        }
+        return (tests
             .filter((test) => test.status === 'unexpected' || test.status === 'flaky')
             .flatMap((test) => test.results ?? [])
             .flatMap((result) => result.attachments ?? [])
@@ -39761,20 +39793,11 @@ function readReport(report, spec, output) {
             .map((file) => file.path)
             .filter((file) => /^trace(-\d+)?\.zip$/.test(path.basename(file)))
             // With preserveOutput: 'never' Playwright has deleted them.
-            .filter((file) => (0, safe_paths_1.isInsideRoot)(output, file) && fs.existsSync(file)),
-        ...(suite.suites ?? []).flatMap(tracesOf),
-    ];
-    try {
-        const { config, suites } = JSON.parse(fs.readFileSync(report, 'utf-8'));
-        const fileOf = (suite) => (0, safe_paths_1.realPathOrSelf)(path.resolve(config.rootDir, suite.file ?? ''));
-        return {
-            traces: suites.filter((suite) => fileOf(suite) === spec).flatMap(tracesOf),
-            dependencies: suites.map(fileOf).filter((file) => file !== spec),
-        };
+            .filter((file) => (0, safe_paths_1.isInsideRoot)(output, file) && fs.existsSync(file)));
     }
     catch {
         core.info('📦 No readable Playwright report for this file, so no trace of it is uploaded');
-        return { traces: [], dependencies: [] };
+        return [];
     }
 }
 

@@ -30,6 +30,7 @@ const spec = (filename: string) => ({
 interface Ran {
   /** The file that was loaded; default: the spec. */
   file?: string;
+  project?: string;
   status?: 'expected' | 'unexpected' | 'flaky' | 'skipped';
   folder?: string;
   /** Default: trace.zip in the folder. */
@@ -57,6 +58,8 @@ describe('traces of a run with several specs (GC-595)', () => {
     return file;
   };
 
+  /** The projects in the repo's Playwright config. */
+  let projects: { name: string; dependencies?: string[]; teardown?: string }[];
   /** Runs in the stand-in when Playwright has written its files. */
   let atEnd: (output: string) => void;
   /** Like Playwright: empties its output folder on start, then leaves traces and a report. */
@@ -79,11 +82,23 @@ describe('traces of a run with several specs (GC-595)', () => {
             { name: 'log' },
           ];
           const status = ran.status ?? 'unexpected';
-          const suite = { file, specs: [{ tests: [{ status, results: [{ attachments }] }] }] };
+          const suite = {
+            file,
+            specs: [
+              {
+                tests: [
+                  { projectName: ran.project ?? 'chromium', status, results: [{ attachments }] },
+                ],
+              },
+            ],
+          };
           return ran.nested ? { file, suites: [suite] } : suite;
         });
         atEnd(dir);
-        if (args.includes('--reporter=line,json')) {
+        const [, reporter] = args.join('\n').match(/^--reporter=line,json,(.*)$/m) ?? [];
+        if (reporter) {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          new (require(reporter))().onBegin({ projects });
           const rootDir = fs.realpathSync(path.join(work, 'e2e'));
           const report = JSON.stringify({ config: { rootDir }, suites });
           expect(env.PLAYWRIGHT_JSON_OUTPUT_NAME).toBe(env.PLAYWRIGHT_JSON_OUTPUT_FILE);
@@ -98,6 +113,7 @@ describe('traces of a run with several specs (GC-595)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     atEnd = () => {};
+    projects = [{ name: 'chromium' }];
     // Playwright reports real paths, the workspace can be known by a link.
     realWork = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-traces-')));
     links = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-links-'));
@@ -112,7 +128,7 @@ describe('traces of a run with several specs (GC-595)', () => {
       'auth-setup.spec.ts',
     ])
       put('e2e', name);
-    startSpecTraces(config);
+    startSpecTraces(work, config);
   });
   afterEach(() => {
     removeSpecResults();
@@ -164,30 +180,33 @@ describe('traces of a run with several specs (GC-595)', () => {
     expect(files()).toEqual([]);
   });
 
-  it('never uploads a file that another spec depends on, in any order and under any name', async () => {
-    for (const order of [
-      ['a.spec.ts', 'auth-setup.spec.ts'],
-      ['auth-setup.spec.ts', 'a.spec.ts'],
-    ]) {
-      startSpecTraces(config);
-      for (const name of order) {
-        playwright(
-          { folder: 'own' },
-          ...(name === 'a.spec.ts'
-            ? [{ file: 'auth-setup.spec.ts', folder: 'sign-in', status: 'expected' as const }]
-            : [])
-        );
-        await runTests([spec(name)], config, work);
-      }
-      expect(files()).toHaveLength(1);
-      await upload();
-      expect(uploaded()).toEqual([path.join('a.spec.ts', 'own', 'trace.zip')]);
-      (global.fetch as jest.Mock).mockClear();
+  it.each([
+    ['needs', { dependencies: ['login'] }],
+    ['has as its teardown', { teardown: 'login' }],
+  ])('never uploads a file of a project that another one %s', async (_label, other) => {
+    projects = [{ name: 'login' }, { name: 'chromium', ...other }];
+    for (const nested of [false, true]) {
+      // In both projects, as without testIgnore.
+      playwright({ folder: '1' }, { project: 'login', folder: '2', nested });
+      await runTests([spec('auth-setup.spec.ts')], config, work);
+      expect(files()).toEqual([]);
     }
-    startSpecTraces(config);
+    playwright({ folder: 'own' }, { file: 'auth-setup.spec.ts', project: 'login', folder: '1' });
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(files()).toEqual([path.join(specTraces()!.dir, 'a.spec.ts', 'own', 'trace.zip')]);
+  });
+
+  it('uploads nothing when the projects are not known', async () => {
     playwright({});
-    await runTests([spec('auth-setup.spec.ts')], config, work);
-    expect(files()).toHaveLength(1);
+    const run = (exec.exec as jest.Mock).getMockImplementation()!;
+    (exec.exec as jest.Mock).mockImplementation(async (cmd, args, options) => {
+      const code = await run(cmd, args, options);
+      const dir = path.dirname(options.env.PLAYWRIGHT_JSON_OUTPUT_FILE);
+      fs.rmSync(path.join(dir, 'needed-projects.json'));
+      return code;
+    });
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(files()).toEqual([]);
   });
 
   it('leaves out a trace that Playwright has deleted again', async () => {
@@ -204,13 +223,13 @@ describe('traces of a run with several specs (GC-595)', () => {
 
   it('writes nothing into the workspace, and removes everything at the end', async () => {
     put('e2e', 'auth.setup.ts');
-    const inWorkspace = () => fs.existsSync(path.join(work, 'test-results'));
-    const seen: boolean[] = [];
+    const inWorkspace = () => fs.readdirSync(path.join(work, 'test-results'));
+    const seen: string[][] = [];
     atEnd = () => void seen.push(inWorkspace());
     playwright({ file: 'auth.setup.ts', folder: 'sign-in' });
     await runAuthSetup(work, config);
     await runTests([spec('auth-setup.spec.ts'), spec('a.spec.ts')], config, work);
-    expect([...seen, inWorkspace()]).toEqual([false, false, false, false]);
+    expect([...seen, inWorkspace()]).toEqual([[], [], [], []]);
     expect(temporary()).toHaveLength(1);
     removeSpecResults();
     expect(temporary()).toEqual([]);
@@ -234,9 +253,18 @@ describe('traces of a run with several specs (GC-595)', () => {
     expect(result.pageSnapshot).toContain('- button "Save"');
   });
 
+  it('works where test-results cannot be made', async () => {
+    fs.rmSync(path.join(work, 'test-results'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'test-results'), '');
+    startSpecTraces(work, config);
+    playwright({});
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(files()).toHaveLength(1);
+  });
+
   it('collects nothing when the temporary folder cannot be used', () => {
     process.env.RUNNER_TEMP = path.join(work, 'missing');
-    startSpecTraces(config);
+    startSpecTraces(work, config);
     expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('not uploaded'));
     expect(specTraces()).toBeNull();
     process.env.RUNNER_TEMP = links;
@@ -320,7 +348,7 @@ describe('traces of a run with several specs (GC-595)', () => {
   it.each([{ projectId: undefined }, { apiKey: '' }])(
     'leaves the output folder of the repo alone without uploads (%j)',
     async (without) => {
-      startSpecTraces({ ...config, ...without });
+      startSpecTraces(work, { ...config, ...without });
       playwright({});
       await runTests([spec('a.spec.ts')], { ...config, ...without }, work);
       const [, args, { env }] = lastRun();
@@ -334,7 +362,7 @@ describe('traces of a run with several specs (GC-595)', () => {
   it('starts again without the traces of an earlier run', async () => {
     playwright({});
     await runTests([spec('a.spec.ts')], config, work);
-    startSpecTraces(config);
+    startSpecTraces(work, config);
     expect(files()).toEqual([]);
     expect(temporary()).toHaveLength(1);
   });
