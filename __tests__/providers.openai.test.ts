@@ -102,7 +102,7 @@ describe('OpenAIClient', () => {
     const client = new OpenAIClient('sk-test');
     (global.fetch as jest.Mock).mockResolvedValue(
       openaiResponse(
-        'VERDICT: {"classification":"test-issue","confidence":0.9,"reasoning":"strict mode"}\n```ts\nfixed code\n```'
+        'VERDICT: {"classification":"test-issue","confidence":0.9,"reasoning":"strict mode"}\n```ts\ntest("fixed", run);\n```'
       )
     );
 
@@ -115,7 +115,7 @@ describe('OpenAIClient', () => {
       },
       mockConfig
     );
-    expect(healed.code).toBe('fixed code');
+    expect(healed.code).toBe('test("fixed", run);');
     expect(healed.verdict?.classification).toBe('test-issue');
   });
 

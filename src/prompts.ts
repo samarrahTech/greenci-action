@@ -157,7 +157,7 @@ VERDICT: {"classification":"test-issue","confidence":0.9,"reasoning":"<one sente
 
 A healed test that hides a real regression is worse than a failing test. When in doubt between the two, prefer "app-bug-suspected".
 
-Return the verdict line, then the complete fixed test code in a single code block.`;
+Return the verdict line, then the complete fixed test code in a single code block, and no second file: an answer with more than one is refused. Keep the names of the tests: an answer without any of the original names is refused.`;
 
 /**
  * Wrap text that can quote the app (Playwright errors print received text;
@@ -301,7 +301,8 @@ Your job:
 - Handle custom Cypress commands by inlining their likely behavior or adding TODO comments
 - Ensure proper Playwright test structure (test.describe, test, fixtures)
 - Add proper imports from '@playwright/test'
-- Return ONLY the complete converted Playwright test file code, no explanations.`;
+- Return ONLY the complete converted Playwright test file code, no explanations and no second file: an answer with more than one is refused
+- Keep the names of the tests: an answer without any of them is refused`;
 
 /**
  * Extract generated tests from a model response. Mirrors greenci-api's
@@ -315,21 +316,79 @@ Your job:
  * of English that failed with a SyntaxError and, with auto-commit on, could be
  * committed.
  */
-const CODE_BLOCK = /```[ \t]*[A-Za-z0-9+#._-]*[ \t]*\r?\n([\s\S]*?)```/g;
+const FENCE = /^[ \t>]*(`{3,})([^`]*)$/;
+/** After a label or a list number. */
+const LABELLED_FENCE = /[\s:*)}](`{3,})([^`\s]*)\s*$/;
+/** Right behind the last statement of the code. */
+const GLUED_FENCE = /^(.*[;})])[ \t]*(`{3,})\s*$/;
+
+/**
+ * The fenced blocks of a response, with any tag, LF or CRLF, except diffs.
+ * Close to Markdown, so that backticks in the code stay: a block ends at a
+ * fence with as many backticks and no tag. One that never ends is left out.
+ * A block also ends where the next one begins, but then it can be cut: either
+ * its end was forgotten, or that line belongs to the code.
+ */
+function fencedBlocks(content: string): { text: string; cut: boolean }[] {
+  const blocks: { text: string; cut: boolean }[] = [];
+  let open: { ticks: number; diff: boolean; quoted: boolean; lines: string[] } | null = null;
+  for (const line of content.split('\n')) {
+    const fence = line.match(FENCE);
+    if (open && fence && fence[1].length >= open.ticks && /^\w/.test(fence[2])) {
+      if (!open.diff) blocks.push({ text: open.lines.join('\n'), cut: true });
+      open = null;
+    }
+    if (!open) {
+      const start = fence ?? line.match(LABELLED_FENCE);
+      if (start)
+        open = {
+          ticks: start[1].length,
+          diff: /^\s*diff\b/.test(start[2]),
+          quoted: /^\s*>/.test(line),
+          lines: [],
+        };
+      continue;
+    }
+    const glued = line.match(GLUED_FENCE);
+    const ends = fence
+      ? fence[1].length >= open.ticks
+      : glued !== null && glued[2].length >= open.ticks;
+    if (glued && ends) open.lines.push(glued[1]);
+    if (!ends) open.lines.push(open.quoted ? line.replace(/^\s*> ?/, '') : line);
+    else {
+      if (!open.diff) blocks.push({ text: open.lines.join('\n'), cut: false });
+      open = null;
+    }
+  }
+  return blocks.flatMap((block) => {
+    const { text } = block;
+    if (!text.trim()) return [];
+    // A whole answer in a fence, or prose that ended in backticks. Its inner fence may have ended it.
+    const wrapper = /^[ \t>]*`{3,}\w/m.test(text) && !STARTS_AS_CODE.test(text.trim());
+    return wrapper ? fencedBlocks(`${text}\n\`\`\``) : [block];
+  });
+}
+
+/** How a spec begins. */
+const STARTS_AS_CODE =
+  /^(?:import\b|export\b|(?:const|let|var)\s(?:[^=\n]+=|\s*[{[]|\s*\w+(?::[^\n;]+)?;)|require\(|process\.env\.|(?:async function|function|class|interface|type|enum)\s+\w+\s*[({=<]|(?:test|it|describe)[.(]|\/[/*]|['"]use )/;
+
 const FILENAME_HINT = /^[ \t]*\/\/[ \t]*filename:[ \t]*(.+?)[ \t]*\r?\n/i;
+
+const CALLS_TEST = /(?<![.\w])(?:test|it|describe)\s*(?:\.\w+\s*)*\(/;
 
 /** Code rather than prose. Deliberately shallow; see greenci-api looksLikeTest. */
 export function looksLikeTest(code: string): boolean {
   const s = code.trim();
   if (!s) return false;
   if (/from\s+['"]@playwright\/test['"]/.test(s)) return true;
-  return /\b(test|it|describe)\s*(\.\w+)?\s*\(/.test(s);
+  return CALLS_TEST.test(s);
 }
 
 export function parseTestsFromResponse(content: string): GeneratedTest[] {
   const tests: GeneratedTest[] = [];
-  for (const match of content.matchAll(CODE_BLOCK)) {
-    let body = match[1] ?? '';
+  for (const block of fencedBlocks(content)) {
+    let body = block.text;
     let hinted: string | undefined;
     const hint = body.match(FILENAME_HINT);
     if (hint) {
@@ -384,37 +443,193 @@ function extractDescription(code: string): string {
   return 'Generated test';
 }
 
-/**
- * Parse the "VERDICT: {...}" line the self-healing prompt asks for.
- * Falls back to a low-confidence test-issue verdict when absent/malformed.
- */
-export function parseHealVerdict(content: string): { verdict: HealVerdict; rest: string } {
-  const match = content.match(/^\s*VERDICT:\s*(\{.*\})\s*$/m);
-  const fallback: HealVerdict = {
-    classification: 'test-issue',
-    confidence: 0.5,
-    reasoning: 'Model did not return a verdict',
-  };
-  if (!match) return { verdict: fallback, rest: content };
+const IMPORTS = /^[ \t]*import\b|\brequire\(/m;
 
-  const rest = content.replace(match[0], '').trim();
-  try {
-    const raw = JSON.parse(match[1]) as Partial<HealVerdict>;
-    const classification =
-      raw.classification === 'app-bug-suspected' ? 'app-bug-suspected' : 'test-issue';
-    const confidence =
-      typeof raw.confidence === 'number' ? Math.min(Math.max(raw.confidence, 0), 1) : 0.5;
-    return {
-      verdict: { classification, confidence, reasoning: String(raw.reasoning ?? '') },
-      rest,
-    };
-  } catch {
-    return { verdict: fallback, rest };
+/** The verdict of a heal answer, by its label or its value: the two values belong to the heal prompt, not to an app. */
+const VERDICT =
+  /VERDICT\W{0,20}["']classification["']\s*:\s*["']([^"'\n]*)["']|["']classification["']\s*:\s*["'](test-issue|app-bug-suspected)["']/;
+
+/** What can stand between the start of the code and the JSON of a verdict: comments and its label. */
+const VERDICT_HEAD = /^(?:\/\/[^\n]*\n\s*)*[^\w{]*(?:VERDICT\b[^\w{]*)?(?=\{)/i;
+const VERDICT_HEAD_MAX = 2_000;
+
+/**
+ * The code without the verdict above it. Null when the verdict stands anywhere
+ * else, or when its end is not certain: what belongs to the code would be a guess.
+ */
+function belowVerdict(code: string): string | null {
+  const verdict = code.match(VERDICT);
+  if (!verdict) return code;
+  const before = code.slice(0, verdict.index);
+  const at = before.length + verdict[0].length;
+  const inComment =
+    /^[ \t]*\/\//.test(before.slice(before.lastIndexOf('\n') + 1)) ||
+    /^[ \t]*\/\*/.test((before.match(/^[ \t]*\/\*|\*\//gm) ?? []).pop() ?? '');
+  if (inComment) return code;
+
+  const start = code.slice(0, VERDICT_HEAD_MAX).match(VERDICT_HEAD)?.[0].length ?? at;
+  for (
+    let end = code.indexOf('}', at), tries = 0;
+    end !== -1 && tries < 10;
+    end = code.indexOf('}', end + 1), tries++
+  ) {
+    try {
+      JSON.parse(code.slice(start, end + 1));
+    } catch {
+      continue;
+    }
+    const rest = code
+      .slice(end + 1)
+      .replace(/^[^\w\n]*(?=\n|$)/, '')
+      .trim();
+    return STARTS_AS_CODE.test(rest) && !VERDICT.test(rest) ? rest : rest && null;
   }
+  return null;
 }
 
-/** Extract the first code block (or whole content) as a single test's code. */
-export function extractCode(content: string): string {
-  const codeMatch = content.match(/```(?:typescript|ts)?\n([\s\S]*?)```/);
-  return codeMatch ? codeMatch[1].trim() : content.trim();
+const TITLE =
+  /(?<![.\w])(?:test|it|describe)(?:\.(?:describe|only|skip|fixme|fail|serial|parallel))*\(\s*(["'`])((?:\\.|(?!\1)[^\\\n])+)\1/g;
+const titles = (code: string) =>
+  [...code.matchAll(TITLE)].map((match) => match[2].replace(/\\/g, ''));
+
+/**
+ * The test file a heal or migrate response carries. The prompts ask for one
+ * file that keeps the test names. Null when the response has none, more than
+ * one new file, or one with only other names: a wrong pick would replace the
+ * test of the customer with another file.
+ */
+export function extractSpec(content: string, given = ''): string | null {
+  const blocks = fencedBlocks(content);
+  if (blocks.length === 0) {
+    const bare = belowVerdict(content.trim());
+    const isSpec =
+      bare && STARTS_AS_CODE.test(bare) && looksLikeTest(bare) && !/^[ \t>]*```/m.test(bare);
+    return isSpec && keepsTitle(bare, given) ? bare : null;
+  }
+  const files = new Set<string>();
+  for (const block of blocks) {
+    const code = belowVerdict(block.text.replace(/\r/g, '').trim());
+    if (!isTestFile(code ?? block.text, given)) continue;
+    if (code === null || block.cut) return null;
+    files.add(code);
+  }
+  // The version the model was given can be quoted, next to a file that keepsTitle can check.
+  if (files.size > 1 && titles(given).length > 0) files.delete(given.replace(/\r/g, '').trim());
+  const [file] = files;
+  return files.size === 1 && keepsTitle(file, given) ? file : null;
+}
+
+/** Not a snippet, a command, a config or a helper. */
+function isTestFile(code: string, given: string): boolean {
+  if (/\bdefineConfig\(/.test(code)) return false;
+  // One test out of a file with imports is not the file.
+  if (!IMPORTS.test(code) && IMPORTS.test(given)) return false;
+  if (CALLS_TEST.test(code) || /\btest as \w/.test(code)) return true;
+  // Fixtures can have names of their own for "test".
+  return (
+    IMPORTS.test(code) &&
+    !code.includes('@playwright/test') &&
+    given !== '' &&
+    !CALLS_TEST.test(given)
+  );
+}
+
+function keepsTitle(code: string, given: string): boolean {
+  if (CALLS_TEST.test(given) && !CALLS_TEST.test(code)) return false;
+  const kept = titles(given);
+  return kept.length === 0 || titles(code).some((title) => kept.includes(title));
+}
+
+const APP_BUG = 'app-bug-suspected';
+/** Longer than any verdict; keeps the search for its braces short. */
+const VERDICT_MAX = 4_000;
+
+type RawVerdict = Partial<Record<keyof HealVerdict, unknown>>;
+
+/**
+ * Parse the verdict the self-healing prompt asks for, wherever and however the
+ * model wrote it. Falls back to a low-confidence test-issue verdict so healing
+ * still works with models/responses that omit it.
+ */
+export function parseHealVerdict(content: string): HealVerdict {
+  const found = [...content.matchAll(new RegExp(VERDICT, 'g'))];
+  // The model may quote another verdict too; the prompt prefers this one in doubt.
+  const match = found.find(([text]) => text.includes(APP_BUG)) ?? found[0];
+  if (!match)
+    return {
+      classification: 'test-issue',
+      confidence: 0.5,
+      reasoning: 'Model did not return a verdict',
+    };
+
+  const { confidence, reasoning } = readVerdict(content, match.index + match[0].length);
+  return {
+    classification: match[0].includes(APP_BUG) ? APP_BUG : 'test-issue',
+    confidence: typeof confidence === 'number' ? Math.min(Math.max(confidence, 0), 1) : 0.5,
+    reasoning: typeof reasoning === 'string' && reasoning ? reasoning : 'Model gave no reason',
+  };
+}
+
+/** The JSON object around `at`. When it does not parse, its fields one by one. */
+function readVerdict(answer: string, at: number): RawVerdict {
+  const from = Math.max(0, at - VERDICT_MAX);
+  // Without the marks of a comment. Same length, so that every position still fits.
+  const content = answer
+    .slice(from, at + VERDICT_MAX)
+    .replace(/\n[ \t]*(?:\/\/|\*(?!\/))/g, (mark) => '\n'.padEnd(mark.length));
+  const value = at - from;
+  const braces = [...content.matchAll(/[{}]/g)].map(({ index }) => index);
+  const opening = braces
+    .filter((i) => i < value && content[i] === '{')
+    .slice(-10)
+    .reverse();
+  const closing = braces.filter((i) => i >= value && content[i] === '}').slice(0, 10);
+  for (const start of opening) {
+    for (const end of closing) {
+      try {
+        return JSON.parse(content.slice(start, end + 1)) as RawVerdict;
+      } catch {
+        // Not this pair.
+      }
+    }
+  }
+
+  // It ends with a "}" at the end of a line, a blank line or a fence.
+  const start =
+    opening.find((i) => /^\{\s*["']/.test(content.slice(i, i + 100))) ??
+    content.lastIndexOf('\n', value) + 1;
+  const rest = content.slice(value);
+  const end = rest.search(/(?<=\})[^\w\n]*(?:\n|$)|\n[ \t\r]*\n|```/);
+  const text = content.slice(start, end === -1 ? undefined : value + end);
+  const confidence = text.match(/["']confidence["']\s*:\s*(\d+(?:\.\d+)?)/);
+  const reasoning = text.match(
+    /["']reasoning["']\s*:\s*(["'])([\s\S]*?)\1\s*,?\s*(?:["'](?:classification|confidence)["']|\})/
+  );
+  return { confidence: confidence ? Number(confidence[1]) : undefined, reasoning: reasoning?.[2] };
+}
+
+export interface ModelAnswer {
+  content: string;
+  /** The model hit its output limit, so the end is missing. */
+  truncated: boolean;
+}
+
+/** Throws when the answer has no complete spec: callers keep what they had. */
+export function readSpec({ content, truncated }: ModelAnswer, given: string): string {
+  const spec = truncated ? null : extractSpec(content, given);
+  if (!spec) throw new Error('the model returned no usable test code');
+  return spec;
+}
+
+/** For a suspected app bug the code is the original test, whatever the model sent with it. */
+export function readHeal(
+  { content, truncated }: ModelAnswer,
+  original: string
+): { verdict: HealVerdict; code: string } {
+  const verdict = parseHealVerdict(content);
+  const code =
+    verdict.classification === 'app-bug-suspected'
+      ? original
+      : readSpec({ content, truncated }, original);
+  return { verdict, code };
 }

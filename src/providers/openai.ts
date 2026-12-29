@@ -17,8 +17,9 @@ import {
   buildHealPrompt,
   parseTestsFromResponse,
   parseGenerateResponse,
-  parseHealVerdict,
-  extractCode,
+  readHeal,
+  readSpec,
+  type ModelAnswer,
 } from '../prompts';
 
 const DEFAULT_MODEL = 'gpt-4o';
@@ -42,7 +43,11 @@ export class OpenAIClient implements ILLMClient {
     this.apiKey = key;
   }
 
-  private async complete(systemPrompt: string, prompt: string, model: string): Promise<string> {
+  private async complete(
+    systemPrompt: string,
+    prompt: string,
+    model: string
+  ): Promise<ModelAnswer> {
     const response = await fetch(OPENAI_API_URL, {
       method: 'POST',
       headers: {
@@ -68,12 +73,14 @@ export class OpenAIClient implements ILLMClient {
       throw new Error(`OpenAI API returned ${response.status}${detail ? `: ${detail}` : ''}`);
     }
 
-    const data = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+    const data = (await response.json()) as {
+      choices?: { message?: { content?: string }; finish_reason?: string }[];
+    };
     const content = data.choices?.[0]?.message?.content;
     if (!content) {
       throw new Error('OpenAI API returned an empty response');
     }
-    return content;
+    return { content, truncated: data.choices?.[0]?.finish_reason === 'length' };
   }
 
   async generateTests(context: ChangeContext, config: ActionConfig): Promise<GenerateResult> {
@@ -81,7 +88,7 @@ export class OpenAIClient implements ILLMClient {
     core.info(
       `Generating tests via OpenAI API (${model}) — code stays between your runner and OpenAI`
     );
-    const content = await this.complete(
+    const { content } = await this.complete(
       TEST_GENERATION_SYSTEM,
       buildGeneratePrompt(context, config.baseUrl),
       model
@@ -99,7 +106,7 @@ export class OpenAIClient implements ILLMClient {
     core.info(
       `Bootstrapping suite via OpenAI API (${model}) — ${journeys.length} journeys, ${pages.length} pages`
     );
-    const content = await this.complete(
+    const { content } = await this.complete(
       BOOTSTRAP_SYSTEM,
       buildBootstrapPrompt(journeys, pages, config.baseUrl, existingTests),
       model
@@ -110,7 +117,7 @@ export class OpenAIClient implements ILLMClient {
   async healTest(request: SelfHealRequest, config: ActionConfig): Promise<GeneratedTest> {
     const model = config.llmModel || DEFAULT_MODEL;
     core.info(`Self-healing via OpenAI API (${model}), attempt ${request.attempt}`);
-    const content = await this.complete(
+    const answer = await this.complete(
       SELF_HEALING_SYSTEM,
       buildHealPrompt(
         request.test.code,
@@ -122,9 +129,7 @@ export class OpenAIClient implements ILLMClient {
       model
     );
 
-    const { verdict, rest } = parseHealVerdict(content);
-    const code =
-      verdict.classification === 'app-bug-suspected' ? request.test.code : extractCode(rest);
+    const { verdict, code } = readHeal(answer, request.test.code);
 
     return {
       filename: request.test.filename,
@@ -148,7 +153,7 @@ export class OpenAIClient implements ILLMClient {
       '\n```\n\n## Static Conversion\n```typescript\n' +
       staticConversion +
       '\n```\n\nReturn the complete corrected Playwright test file.';
-    const content = await this.complete(MIGRATION_SYSTEM, prompt, model);
-    return extractCode(content);
+    const answer = await this.complete(MIGRATION_SYSTEM, prompt, model);
+    return readSpec(answer, staticConversion);
   }
 }

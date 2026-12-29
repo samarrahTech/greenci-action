@@ -15,6 +15,7 @@ import { uploadResults } from './results-uploader';
 import { runBootstrap } from './bootstrap-runner';
 import { resolveTestPath } from './safe-paths';
 import { removeBaseUrlOverride } from './test-runner';
+import { removeSpecResults, specTraces, startSpecTraces } from './spec-traces';
 import { concludeRun } from './outcome';
 import { buildRequirements, readBaseRequirementsFile } from './requirements';
 import type { MigrationRun, RunReport } from './types';
@@ -162,6 +163,7 @@ async function run(): Promise<void> {
 
     const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
     const state: RunState = {};
+    startSpecTraces(workDir, config);
     let report: RunReport;
     if (testableFiles.length === 0) {
       core.info(
@@ -247,15 +249,15 @@ async function run(): Promise<void> {
     if (config.apiKey && !ranNothing) {
       await uploadResults(config.greenCIApiUrl, config.apiKey, prContext, report);
     }
-    const projectId = config.projectId;
-    if (config.apiKey && projectId) {
+    const traces = specTraces();
+    if (config.apiKey && config.projectId && traces) {
       const runIdStr = process.env.GITHUB_RUN_ID || 'unknown';
-      const testResultsDir = path.join(workDir, 'test-results');
       await uploadTraces(
-        testResultsDir,
+        traces.dir,
+        traces.files,
         config.greenCIApiUrl,
         config.apiKey,
-        projectId,
+        config.projectId,
         runIdStr,
         config.sendPageSnapshot
       );
@@ -278,6 +280,7 @@ async function run(): Promise<void> {
       core.setFailed('An unexpected error occurred');
     }
   } finally {
+    removeSpecResults();
     removeBaseUrlOverride(process.env.GITHUB_WORKSPACE || process.cwd());
   }
 }

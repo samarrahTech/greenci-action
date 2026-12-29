@@ -30,6 +30,9 @@ import { runMigration, buildMigrationReportBody, countByStatus } from '../src/mi
 import { runBootstrap } from '../src/bootstrap-runner';
 import { runConvertedSpecs } from '../src/migration-verifier';
 import { uploadTraces } from '../src/trace-uploader';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { buildRequirements, readBaseRequirementsFile } from '../src/requirements';
 
 const mockConfig = {
@@ -59,7 +62,18 @@ const mockPRContext = {
 };
 
 describe('index (run)', () => {
+  // A run writes into its workspace: never in this checkout.
+  const workspace = process.env.GITHUB_WORKSPACE;
+  let work: string;
+  afterEach(() => {
+    if (workspace === undefined) delete process.env.GITHUB_WORKSPACE;
+    else process.env.GITHUB_WORKSPACE = workspace;
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
   beforeEach(() => {
+    work = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-index-'));
+    process.env.GITHUB_WORKSPACE = work;
     jest.clearAllMocks();
     (core.getInput as jest.Mock).mockImplementation((name: string) => {
       if (name === 'github-token') return 'mock-token';
@@ -171,15 +185,40 @@ describe('index (run)', () => {
 
   it('uploads traces with the project-id from the config', async () => {
     (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, projectId: 'p1' });
+    let there = false;
+    (uploadTraces as jest.Mock).mockImplementationOnce(async (dir: string) => {
+      there = fs.existsSync(path.dirname(dir));
+    });
     await executeRun();
+    expect(there).toBe(true);
+    expect(fs.existsSync(path.dirname((uploadTraces as jest.Mock).mock.calls[0][0]))).toBe(false);
     expect(uploadTraces).toHaveBeenCalledWith(
-      expect.any(String),
+      expect.stringMatching(/greenci-playwright-.*specs$/),
+      [],
       'https://api.greenci.ai',
       'mock-key',
       'p1',
       expect.any(String),
       true
     );
+  });
+
+  it.each(['bootstrap', 'migrate'])('leaves the output folder alone in %s mode', async (mode) => {
+    (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, projectId: 'p1', mode });
+    const runnerTemp = process.env.RUNNER_TEMP;
+    process.env.RUNNER_TEMP = work;
+    const during: string[][] = [];
+    for (const run of [runBootstrap, runMigration])
+      (run as jest.Mock).mockImplementationOnce(async () => {
+        during.push(fs.readdirSync(work));
+        throw new Error('stop');
+      });
+    await executeRun();
+    if (runnerTemp === undefined) delete process.env.RUNNER_TEMP;
+    else process.env.RUNNER_TEMP = runnerTemp;
+    expect(during).toEqual([[]]);
+    (runBootstrap as jest.Mock).mockReset();
+    (runMigration as jest.Mock).mockReset();
   });
 
   it('should skip when no testable files', async () => {

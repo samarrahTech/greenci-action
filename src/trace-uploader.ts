@@ -4,19 +4,21 @@ import * as path from 'path';
 
 const MAX_TRACE_SIZE = 50 * 1024 * 1024; // keep in sync with greenci-api /v1/traces
 
-function findZipFiles(dir: string): string[] {
-  if (!fs.existsSync(dir)) return [];
-  const results: string[] = [];
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) results.push(...findZipFiles(full));
-    else if (entry.name.endsWith('.zip')) results.push(full);
-  }
-  return results;
+/** Per run. The API counts requests over one minute, so a wait of that length frees all of them. */
+const MAX_WAITS = 3;
+const MAX_WAIT_SECONDS = 60;
+
+function secondsUntilReset(res: Response): number {
+  // Against the clock of the API: the runner's own can be wrong.
+  const now = Date.parse(res.headers?.get('Date') ?? '') || Date.now();
+  const seconds = Number(res.headers?.get('X-RateLimit-Reset')) - Math.floor(now / 1000);
+  return seconds > 0 ? Math.min(seconds, MAX_WAIT_SECONDS) : MAX_WAIT_SECONDS;
 }
 
 export async function uploadTraces(
   testResultsDir: string,
+  /** In testResultsDir; their paths below it name them on the dashboard. */
+  traceFiles: string[],
   apiUrl: string,
   apiKey: string,
   projectId: string,
@@ -24,7 +26,6 @@ export async function uploadTraces(
   /** The run's page-snapshot setting; false adds the notice below. */
   sendPageSnapshot = true
 ): Promise<void> {
-  const traceFiles = findZipFiles(testResultsDir);
   if (traceFiles.length === 0) {
     core.info('📦 No trace files found to upload.');
     return;
@@ -43,19 +44,22 @@ export async function uploadTraces(
 
   core.info(`📦 Uploading ${traceFiles.length} trace file(s) to GreenCI dashboard...`);
 
-  for (const filePath of traceFiles) {
+  let waits = 0;
+  for (const [index, filePath] of traceFiles.entries()) {
     const testFilename = path.relative(testResultsDir, filePath);
+    // A line break in a file name must not start a line of the log, where it could be a command.
+    const label = testFilename.replace(/[\r\n]/g, ' ');
     try {
       // The API rejects traces over 50MB — skip early instead of base64-encoding them
       const { size } = fs.statSync(filePath);
       if (size > MAX_TRACE_SIZE) {
         core.warning(
-          `Skipping ${testFilename}: ${(size / 1024 / 1024).toFixed(1)}MB exceeds the 50MB trace limit`
+          `Skipping ${label}: ${(size / 1024 / 1024).toFixed(1)}MB exceeds the 50MB trace limit`
         );
         continue;
       }
       const fileBase64 = fs.readFileSync(filePath).toString('base64');
-      const res = await fetch(`${apiUrl}/v1/traces`, {
+      const request = {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -67,17 +71,29 @@ export async function uploadTraces(
           test_filename: testFilename,
           file_base64: fileBase64,
         }),
-      });
+      };
+      let res = await fetch(`${apiUrl}/v1/traces`, request);
+      while (res.status === 429 && waits < MAX_WAITS) {
+        waits++;
+        const seconds = secondsUntilReset(res);
+        core.info(`  ⏳ GreenCI takes no more uploads this minute; waiting ${seconds} seconds`);
+        await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+        res = await fetch(`${apiUrl}/v1/traces`, request);
+      }
+      if (res.status === 429) {
+        core.warning(
+          `${traceFiles.length - index} trace file(s) were not uploaded: too many for one run`
+        );
+        return;
+      }
 
       if (!res.ok) {
-        core.warning(`Trace upload failed for ${testFilename}: ${res.status} ${res.statusText}`);
+        core.warning(`Trace upload failed for ${label}: ${res.status} ${res.statusText}`);
       } else {
-        core.info(`  ✅ Uploaded ${testFilename}`);
+        core.info(`  ✅ Uploaded ${label}`);
       }
     } catch (err) {
-      core.warning(
-        `Trace upload error for ${testFilename}: ${err instanceof Error ? err.message : err}`
-      );
+      core.warning(`Trace upload error for ${label}: ${err instanceof Error ? err.message : err}`);
     }
   }
 }

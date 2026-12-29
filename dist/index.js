@@ -35825,6 +35825,7 @@ const results_uploader_1 = __nccwpck_require__(6444);
 const bootstrap_runner_1 = __nccwpck_require__(7628);
 const safe_paths_1 = __nccwpck_require__(3);
 const test_runner_1 = __nccwpck_require__(7194);
+const spec_traces_1 = __nccwpck_require__(4319);
 const outcome_1 = __nccwpck_require__(4671);
 const requirements_1 = __nccwpck_require__(6475);
 async function run() {
@@ -35942,6 +35943,7 @@ async function run() {
         }
         const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
         const state = {};
+        (0, spec_traces_1.startSpecTraces)(workDir, config);
         let report;
         if (testableFiles.length === 0) {
             core.info('No testable files changed. Skipping test generation; running the committed suite.');
@@ -36017,11 +36019,10 @@ async function run() {
         if (config.apiKey && !ranNothing) {
             await (0, results_uploader_1.uploadResults)(config.greenCIApiUrl, config.apiKey, prContext, report);
         }
-        const projectId = config.projectId;
-        if (config.apiKey && projectId) {
+        const traces = (0, spec_traces_1.specTraces)();
+        if (config.apiKey && config.projectId && traces) {
             const runIdStr = process.env.GITHUB_RUN_ID || 'unknown';
-            const testResultsDir = path.join(workDir, 'test-results');
-            await (0, trace_uploader_1.uploadTraces)(testResultsDir, config.greenCIApiUrl, config.apiKey, projectId, runIdStr, config.sendPageSnapshot);
+            await (0, trace_uploader_1.uploadTraces)(traces.dir, traces.files, config.greenCIApiUrl, config.apiKey, config.projectId, runIdStr, config.sendPageSnapshot);
         }
         // 8. Set outputs
         core.setOutput('tests-generated', String(report.testsGenerated));
@@ -36042,6 +36043,7 @@ async function run() {
         }
     }
     finally {
+        (0, spec_traces_1.removeSpecResults)();
         (0, test_runner_1.removeBaseUrlOverride)(process.env.GITHUB_WORKSPACE || process.cwd());
     }
 }
@@ -37876,8 +37878,10 @@ exports.looksLikeTest = looksLikeTest;
 exports.parseTestsFromResponse = parseTestsFromResponse;
 exports.parseNoTestsReason = parseNoTestsReason;
 exports.parseGenerateResponse = parseGenerateResponse;
+exports.extractSpec = extractSpec;
 exports.parseHealVerdict = parseHealVerdict;
-exports.extractCode = extractCode;
+exports.readSpec = readSpec;
+exports.readHeal = readHeal;
 const safe_paths_1 = __nccwpck_require__(3);
 /**
  * Prompts and response parsing for BYO-LLM providers (anthropic, openai).
@@ -38003,7 +38007,7 @@ VERDICT: {"classification":"test-issue","confidence":0.9,"reasoning":"<one sente
 
 A healed test that hides a real regression is worse than a failing test. When in doubt between the two, prefer "app-bug-suspected".
 
-Return the verdict line, then the complete fixed test code in a single code block.`;
+Return the verdict line, then the complete fixed test code in a single code block, and no second file: an answer with more than one is refused. Keep the names of the tests: an answer without any of the original names is refused.`;
 /**
  * Wrap text that can quote the app (Playwright errors print received text;
  * snapshots are page content) in a fence longer than any backtick run inside
@@ -38121,7 +38125,8 @@ Your job:
 - Handle custom Cypress commands by inlining their likely behavior or adding TODO comments
 - Ensure proper Playwright test structure (test.describe, test, fixtures)
 - Add proper imports from '@playwright/test'
-- Return ONLY the complete converted Playwright test file code, no explanations.`;
+- Return ONLY the complete converted Playwright test file code, no explanations and no second file: an answer with more than one is refused
+- Keep the names of the tests: an answer without any of them is refused`;
 /**
  * Extract generated tests from a model response. Mirrors greenci-api's
  * lib/parse-tests.ts so BYO-key runs behave like hosted ones.
@@ -38134,8 +38139,66 @@ Your job:
  * of English that failed with a SyntaxError and, with auto-commit on, could be
  * committed.
  */
-const CODE_BLOCK = /```[ \t]*[A-Za-z0-9+#._-]*[ \t]*\r?\n([\s\S]*?)```/g;
+const FENCE = /^[ \t>]*(`{3,})([^`]*)$/;
+/** After a label or a list number. */
+const LABELLED_FENCE = /[\s:*)}](`{3,})([^`\s]*)\s*$/;
+/** Right behind the last statement of the code. */
+const GLUED_FENCE = /^(.*[;})])[ \t]*(`{3,})\s*$/;
+/**
+ * The fenced blocks of a response, with any tag, LF or CRLF, except diffs.
+ * Close to Markdown, so that backticks in the code stay: a block ends at a
+ * fence with as many backticks and no tag. One that never ends is left out.
+ * A block also ends where the next one begins, but then it can be cut: either
+ * its end was forgotten, or that line belongs to the code.
+ */
+function fencedBlocks(content) {
+    const blocks = [];
+    let open = null;
+    for (const line of content.split('\n')) {
+        const fence = line.match(FENCE);
+        if (open && fence && fence[1].length >= open.ticks && /^\w/.test(fence[2])) {
+            if (!open.diff)
+                blocks.push({ text: open.lines.join('\n'), cut: true });
+            open = null;
+        }
+        if (!open) {
+            const start = fence ?? line.match(LABELLED_FENCE);
+            if (start)
+                open = {
+                    ticks: start[1].length,
+                    diff: /^\s*diff\b/.test(start[2]),
+                    quoted: /^\s*>/.test(line),
+                    lines: [],
+                };
+            continue;
+        }
+        const glued = line.match(GLUED_FENCE);
+        const ends = fence
+            ? fence[1].length >= open.ticks
+            : glued !== null && glued[2].length >= open.ticks;
+        if (glued && ends)
+            open.lines.push(glued[1]);
+        if (!ends)
+            open.lines.push(open.quoted ? line.replace(/^\s*> ?/, '') : line);
+        else {
+            if (!open.diff)
+                blocks.push({ text: open.lines.join('\n'), cut: false });
+            open = null;
+        }
+    }
+    return blocks.flatMap((block) => {
+        const { text } = block;
+        if (!text.trim())
+            return [];
+        // A whole answer in a fence, or prose that ended in backticks. Its inner fence may have ended it.
+        const wrapper = /^[ \t>]*`{3,}\w/m.test(text) && !STARTS_AS_CODE.test(text.trim());
+        return wrapper ? fencedBlocks(`${text}\n\`\`\``) : [block];
+    });
+}
+/** How a spec begins. */
+const STARTS_AS_CODE = /^(?:import\b|export\b|(?:const|let|var)\s(?:[^=\n]+=|\s*[{[]|\s*\w+(?::[^\n;]+)?;)|require\(|process\.env\.|(?:async function|function|class|interface|type|enum)\s+\w+\s*[({=<]|(?:test|it|describe)[.(]|\/[/*]|['"]use )/;
 const FILENAME_HINT = /^[ \t]*\/\/[ \t]*filename:[ \t]*(.+?)[ \t]*\r?\n/i;
+const CALLS_TEST = /(?<![.\w])(?:test|it|describe)\s*(?:\.\w+\s*)*\(/;
 /** Code rather than prose. Deliberately shallow; see greenci-api looksLikeTest. */
 function looksLikeTest(code) {
     const s = code.trim();
@@ -38143,12 +38206,12 @@ function looksLikeTest(code) {
         return false;
     if (/from\s+['"]@playwright\/test['"]/.test(s))
         return true;
-    return /\b(test|it|describe)\s*(\.\w+)?\s*\(/.test(s);
+    return CALLS_TEST.test(s);
 }
 function parseTestsFromResponse(content) {
     const tests = [];
-    for (const match of content.matchAll(CODE_BLOCK)) {
-        let body = match[1] ?? '';
+    for (const block of fencedBlocks(content)) {
+        let body = block.text;
         let hinted;
         const hint = body.match(FILENAME_HINT);
         if (hint) {
@@ -38204,37 +38267,166 @@ function extractDescription(code) {
         return testMatch[1];
     return 'Generated test';
 }
+const IMPORTS = /^[ \t]*import\b|\brequire\(/m;
+/** The verdict of a heal answer, by its label or its value: the two values belong to the heal prompt, not to an app. */
+const VERDICT = /VERDICT\W{0,20}["']classification["']\s*:\s*["']([^"'\n]*)["']|["']classification["']\s*:\s*["'](test-issue|app-bug-suspected)["']/;
+/** What can stand between the start of the code and the JSON of a verdict: comments and its label. */
+const VERDICT_HEAD = /^(?:\/\/[^\n]*\n\s*)*[^\w{]*(?:VERDICT\b[^\w{]*)?(?=\{)/i;
+const VERDICT_HEAD_MAX = 2000;
 /**
- * Parse the "VERDICT: {...}" line the self-healing prompt asks for.
- * Falls back to a low-confidence test-issue verdict when absent/malformed.
+ * The code without the verdict above it. Null when the verdict stands anywhere
+ * else, or when its end is not certain: what belongs to the code would be a guess.
+ */
+function belowVerdict(code) {
+    const verdict = code.match(VERDICT);
+    if (!verdict)
+        return code;
+    const before = code.slice(0, verdict.index);
+    const at = before.length + verdict[0].length;
+    const inComment = /^[ \t]*\/\//.test(before.slice(before.lastIndexOf('\n') + 1)) ||
+        /^[ \t]*\/\*/.test((before.match(/^[ \t]*\/\*|\*\//gm) ?? []).pop() ?? '');
+    if (inComment)
+        return code;
+    const start = code.slice(0, VERDICT_HEAD_MAX).match(VERDICT_HEAD)?.[0].length ?? at;
+    for (let end = code.indexOf('}', at), tries = 0; end !== -1 && tries < 10; end = code.indexOf('}', end + 1), tries++) {
+        try {
+            JSON.parse(code.slice(start, end + 1));
+        }
+        catch {
+            continue;
+        }
+        const rest = code
+            .slice(end + 1)
+            .replace(/^[^\w\n]*(?=\n|$)/, '')
+            .trim();
+        return STARTS_AS_CODE.test(rest) && !VERDICT.test(rest) ? rest : rest && null;
+    }
+    return null;
+}
+const TITLE = /(?<![.\w])(?:test|it|describe)(?:\.(?:describe|only|skip|fixme|fail|serial|parallel))*\(\s*(["'`])((?:\\.|(?!\1)[^\\\n])+)\1/g;
+const titles = (code) => [...code.matchAll(TITLE)].map((match) => match[2].replace(/\\/g, ''));
+/**
+ * The test file a heal or migrate response carries. The prompts ask for one
+ * file that keeps the test names. Null when the response has none, more than
+ * one new file, or one with only other names: a wrong pick would replace the
+ * test of the customer with another file.
+ */
+function extractSpec(content, given = '') {
+    const blocks = fencedBlocks(content);
+    if (blocks.length === 0) {
+        const bare = belowVerdict(content.trim());
+        const isSpec = bare && STARTS_AS_CODE.test(bare) && looksLikeTest(bare) && !/^[ \t>]*```/m.test(bare);
+        return isSpec && keepsTitle(bare, given) ? bare : null;
+    }
+    const files = new Set();
+    for (const block of blocks) {
+        const code = belowVerdict(block.text.replace(/\r/g, '').trim());
+        if (!isTestFile(code ?? block.text, given))
+            continue;
+        if (code === null || block.cut)
+            return null;
+        files.add(code);
+    }
+    // The version the model was given can be quoted, next to a file that keepsTitle can check.
+    if (files.size > 1 && titles(given).length > 0)
+        files.delete(given.replace(/\r/g, '').trim());
+    const [file] = files;
+    return files.size === 1 && keepsTitle(file, given) ? file : null;
+}
+/** Not a snippet, a command, a config or a helper. */
+function isTestFile(code, given) {
+    if (/\bdefineConfig\(/.test(code))
+        return false;
+    // One test out of a file with imports is not the file.
+    if (!IMPORTS.test(code) && IMPORTS.test(given))
+        return false;
+    if (CALLS_TEST.test(code) || /\btest as \w/.test(code))
+        return true;
+    // Fixtures can have names of their own for "test".
+    return (IMPORTS.test(code) &&
+        !code.includes('@playwright/test') &&
+        given !== '' &&
+        !CALLS_TEST.test(given));
+}
+function keepsTitle(code, given) {
+    if (CALLS_TEST.test(given) && !CALLS_TEST.test(code))
+        return false;
+    const kept = titles(given);
+    return kept.length === 0 || titles(code).some((title) => kept.includes(title));
+}
+const APP_BUG = 'app-bug-suspected';
+/** Longer than any verdict; keeps the search for its braces short. */
+const VERDICT_MAX = 4000;
+/**
+ * Parse the verdict the self-healing prompt asks for, wherever and however the
+ * model wrote it. Falls back to a low-confidence test-issue verdict so healing
+ * still works with models/responses that omit it.
  */
 function parseHealVerdict(content) {
-    const match = content.match(/^\s*VERDICT:\s*(\{.*\})\s*$/m);
-    const fallback = {
-        classification: 'test-issue',
-        confidence: 0.5,
-        reasoning: 'Model did not return a verdict',
-    };
+    const found = [...content.matchAll(new RegExp(VERDICT, 'g'))];
+    // The model may quote another verdict too; the prompt prefers this one in doubt.
+    const match = found.find(([text]) => text.includes(APP_BUG)) ?? found[0];
     if (!match)
-        return { verdict: fallback, rest: content };
-    const rest = content.replace(match[0], '').trim();
-    try {
-        const raw = JSON.parse(match[1]);
-        const classification = raw.classification === 'app-bug-suspected' ? 'app-bug-suspected' : 'test-issue';
-        const confidence = typeof raw.confidence === 'number' ? Math.min(Math.max(raw.confidence, 0), 1) : 0.5;
         return {
-            verdict: { classification, confidence, reasoning: String(raw.reasoning ?? '') },
-            rest,
+            classification: 'test-issue',
+            confidence: 0.5,
+            reasoning: 'Model did not return a verdict',
         };
-    }
-    catch {
-        return { verdict: fallback, rest };
-    }
+    const { confidence, reasoning } = readVerdict(content, match.index + match[0].length);
+    return {
+        classification: match[0].includes(APP_BUG) ? APP_BUG : 'test-issue',
+        confidence: typeof confidence === 'number' ? Math.min(Math.max(confidence, 0), 1) : 0.5,
+        reasoning: typeof reasoning === 'string' && reasoning ? reasoning : 'Model gave no reason',
+    };
 }
-/** Extract the first code block (or whole content) as a single test's code. */
-function extractCode(content) {
-    const codeMatch = content.match(/```(?:typescript|ts)?\n([\s\S]*?)```/);
-    return codeMatch ? codeMatch[1].trim() : content.trim();
+/** The JSON object around `at`. When it does not parse, its fields one by one. */
+function readVerdict(answer, at) {
+    const from = Math.max(0, at - VERDICT_MAX);
+    // Without the marks of a comment. Same length, so that every position still fits.
+    const content = answer
+        .slice(from, at + VERDICT_MAX)
+        .replace(/\n[ \t]*(?:\/\/|\*(?!\/))/g, (mark) => '\n'.padEnd(mark.length));
+    const value = at - from;
+    const braces = [...content.matchAll(/[{}]/g)].map(({ index }) => index);
+    const opening = braces
+        .filter((i) => i < value && content[i] === '{')
+        .slice(-10)
+        .reverse();
+    const closing = braces.filter((i) => i >= value && content[i] === '}').slice(0, 10);
+    for (const start of opening) {
+        for (const end of closing) {
+            try {
+                return JSON.parse(content.slice(start, end + 1));
+            }
+            catch {
+                // Not this pair.
+            }
+        }
+    }
+    // It ends with a "}" at the end of a line, a blank line or a fence.
+    const start = opening.find((i) => /^\{\s*["']/.test(content.slice(i, i + 100))) ??
+        content.lastIndexOf('\n', value) + 1;
+    const rest = content.slice(value);
+    const end = rest.search(/(?<=\})[^\w\n]*(?:\n|$)|\n[ \t\r]*\n|```/);
+    const text = content.slice(start, end === -1 ? undefined : value + end);
+    const confidence = text.match(/["']confidence["']\s*:\s*(\d+(?:\.\d+)?)/);
+    const reasoning = text.match(/["']reasoning["']\s*:\s*(["'])([\s\S]*?)\1\s*,?\s*(?:["'](?:classification|confidence)["']|\})/);
+    return { confidence: confidence ? Number(confidence[1]) : undefined, reasoning: reasoning?.[2] };
+}
+/** Throws when the answer has no complete spec: callers keep what they had. */
+function readSpec({ content, truncated }, given) {
+    const spec = truncated ? null : extractSpec(content, given);
+    if (!spec)
+        throw new Error('the model returned no usable test code');
+    return spec;
+}
+/** For a suspected app bug the code is the original test, whatever the model sent with it. */
+function readHeal({ content, truncated }, original) {
+    const verdict = parseHealVerdict(content);
+    const code = verdict.classification === 'app-bug-suspected'
+        ? original
+        : readSpec({ content, truncated }, original);
+    return { verdict, code };
 }
 
 
@@ -38313,29 +38505,29 @@ class AnthropicClient {
         if (message.stop_reason === 'refusal') {
             throw new Error('Anthropic API declined the request (stop_reason: refusal).');
         }
-        return message.content
+        const content = message.content
             .filter((block) => block.type === 'text')
             .map((block) => block.text)
             .join('');
+        return { content, truncated: message.stop_reason === 'max_tokens' };
     }
     async generateTests(context, config) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Generating tests via Anthropic API (${model}) — code stays between your runner and Anthropic`);
-        const content = await this.complete(prompts_1.TEST_GENERATION_SYSTEM, (0, prompts_1.buildGeneratePrompt)(context, config.baseUrl), model);
+        const { content } = await this.complete(prompts_1.TEST_GENERATION_SYSTEM, (0, prompts_1.buildGeneratePrompt)(context, config.baseUrl), model);
         return (0, prompts_1.parseGenerateResponse)(content);
     }
     async bootstrapTests(journeys, pages, config, existingTests) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Bootstrapping suite via Anthropic API (${model}) — ${journeys.length} journeys, ${pages.length} pages`);
-        const content = await this.complete(prompts_1.BOOTSTRAP_SYSTEM, (0, prompts_1.buildBootstrapPrompt)(journeys, pages, config.baseUrl, existingTests), model);
+        const { content } = await this.complete(prompts_1.BOOTSTRAP_SYSTEM, (0, prompts_1.buildBootstrapPrompt)(journeys, pages, config.baseUrl, existingTests), model);
         return (0, prompts_1.parseTestsFromResponse)(content);
     }
     async healTest(request, config) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Self-healing via Anthropic API (${model}), attempt ${request.attempt}`);
-        const content = await this.complete(prompts_1.SELF_HEALING_SYSTEM, (0, prompts_1.buildHealPrompt)(request.test.code, request.error, request.attempt, request.context, request.pageSnapshot), model);
-        const { verdict, rest } = (0, prompts_1.parseHealVerdict)(content);
-        const code = verdict.classification === 'app-bug-suspected' ? request.test.code : (0, prompts_1.extractCode)(rest);
+        const answer = await this.complete(prompts_1.SELF_HEALING_SYSTEM, (0, prompts_1.buildHealPrompt)(request.test.code, request.error, request.attempt, request.context, request.pageSnapshot), model);
+        const { verdict, code } = (0, prompts_1.readHeal)(answer, request.test.code);
         return {
             filename: request.test.filename,
             code,
@@ -38352,8 +38544,8 @@ class AnthropicClient {
             '\n```\n\n## Static Conversion\n```typescript\n' +
             staticConversion +
             '\n```\n\nReturn the complete corrected Playwright test file.';
-        const content = await this.complete(prompts_1.MIGRATION_SYSTEM, prompt, model);
-        return (0, prompts_1.extractCode)(content);
+        const answer = await this.complete(prompts_1.MIGRATION_SYSTEM, prompt, model);
+        return (0, prompts_1.readSpec)(answer, staticConversion);
     }
 }
 exports.AnthropicClient = AnthropicClient;
@@ -38448,26 +38640,25 @@ class OpenAIClient {
         if (!content) {
             throw new Error('OpenAI API returned an empty response');
         }
-        return content;
+        return { content, truncated: data.choices?.[0]?.finish_reason === 'length' };
     }
     async generateTests(context, config) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Generating tests via OpenAI API (${model}) — code stays between your runner and OpenAI`);
-        const content = await this.complete(prompts_1.TEST_GENERATION_SYSTEM, (0, prompts_1.buildGeneratePrompt)(context, config.baseUrl), model);
+        const { content } = await this.complete(prompts_1.TEST_GENERATION_SYSTEM, (0, prompts_1.buildGeneratePrompt)(context, config.baseUrl), model);
         return (0, prompts_1.parseGenerateResponse)(content);
     }
     async bootstrapTests(journeys, pages, config, existingTests) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Bootstrapping suite via OpenAI API (${model}) — ${journeys.length} journeys, ${pages.length} pages`);
-        const content = await this.complete(prompts_1.BOOTSTRAP_SYSTEM, (0, prompts_1.buildBootstrapPrompt)(journeys, pages, config.baseUrl, existingTests), model);
+        const { content } = await this.complete(prompts_1.BOOTSTRAP_SYSTEM, (0, prompts_1.buildBootstrapPrompt)(journeys, pages, config.baseUrl, existingTests), model);
         return (0, prompts_1.parseTestsFromResponse)(content);
     }
     async healTest(request, config) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Self-healing via OpenAI API (${model}), attempt ${request.attempt}`);
-        const content = await this.complete(prompts_1.SELF_HEALING_SYSTEM, (0, prompts_1.buildHealPrompt)(request.test.code, request.error, request.attempt, request.context, request.pageSnapshot), model);
-        const { verdict, rest } = (0, prompts_1.parseHealVerdict)(content);
-        const code = verdict.classification === 'app-bug-suspected' ? request.test.code : (0, prompts_1.extractCode)(rest);
+        const answer = await this.complete(prompts_1.SELF_HEALING_SYSTEM, (0, prompts_1.buildHealPrompt)(request.test.code, request.error, request.attempt, request.context, request.pageSnapshot), model);
+        const { verdict, code } = (0, prompts_1.readHeal)(answer, request.test.code);
         return {
             filename: request.test.filename,
             code,
@@ -38484,8 +38675,8 @@ class OpenAIClient {
             '\n```\n\n## Static Conversion\n```typescript\n' +
             staticConversion +
             '\n```\n\nReturn the complete corrected Playwright test file.';
-        const content = await this.complete(prompts_1.MIGRATION_SYSTEM, prompt, model);
-        return (0, prompts_1.extractCode)(content);
+        const answer = await this.complete(prompts_1.MIGRATION_SYSTEM, prompt, model);
+        return (0, prompts_1.readSpec)(answer, staticConversion);
     }
 }
 exports.OpenAIClient = OpenAIClient;
@@ -39428,6 +39619,191 @@ async function putBack(test, workDir, testDir, protect) {
 
 /***/ },
 
+/***/ 4319
+(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.startSpecTraces = startSpecTraces;
+exports.specTraces = specTraces;
+exports.removeSpecResults = removeSpecResults;
+exports.traceSignIn = traceSignIn;
+exports.traceSpec = traceSpec;
+const core = __importStar(__nccwpck_require__(7484));
+const fs = __importStar(__nccwpck_require__(9896));
+const os = __importStar(__nccwpck_require__(857));
+const path = __importStar(__nccwpck_require__(6928));
+const safe_paths_1 = __nccwpck_require__(3);
+/**
+ * Writes the names of the projects that another one needs, such as a sign-in,
+ * next to itself. Playwright's own report does not have them, and what ran
+ * together with a spec does not tell when the spec cannot be loaded.
+ */
+const NEEDED_PROJECTS = 'needed-projects.json';
+const NEEDED_PROJECTS_REPORTER = `module.exports = class {
+  onBegin(config) {
+    const needed = config.projects.flatMap((p) => [...(p.dependencies ?? []), p.teardown]);
+    require('fs').writeFileSync(__dirname + '/${NEEDED_PROJECTS}', JSON.stringify(needed));
+  }
+};
+`;
+/** Null while the traces of this run are not uploaded. */
+let collection = null;
+/**
+ * Collect the traces of the specs that run from here on. Only with an API key
+ * and a project, which an upload needs: without them the repo's own output
+ * folder stays in use.
+ */
+function startSpecTraces(workDir, config) {
+    removeSpecResults();
+    if (!config.apiKey || !config.projectId)
+        return;
+    try {
+        const parent = (0, safe_paths_1.realPathOrSelf)(process.env.RUNNER_TEMP || os.tmpdir());
+        const dir = fs.mkdtempSync(path.join(parent, 'greenci-playwright-'));
+        fs.writeFileSync(path.join(dir, 'projects.cjs'), NEEDED_PROJECTS_REPORTER);
+        collection = { dir, traces: new Map() };
+    }
+    catch (err) {
+        core.warning(`Traces are not uploaded: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+    }
+    try {
+        // A test can write into Playwright's usual folder, which is there in the repo's own runs.
+        fs.mkdirSync(path.join(workDir, 'test-results'), { recursive: true });
+    }
+    catch {
+        // Then such a test says so.
+    }
+}
+/**
+ * The trace files of the failing and flaky tests, and the folder their names
+ * start from; null when they are not to be uploaded. Never those of a sign-in.
+ */
+function specTraces() {
+    if (!collection)
+        return null;
+    return { dir: path.join(collection.dir, 'specs'), files: [...collection.traces.values()].flat() };
+}
+/** Call it when the traces are uploaded. */
+function removeSpecResults() {
+    const dir = collection?.dir;
+    collection = null;
+    if (!dir)
+        return;
+    try {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+    catch (err) {
+        core.warning(`${dir} was not removed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+}
+/** For a run of the sign-in, whose traces are not wanted. Undefined while traces are not collected. */
+function traceSignIn() {
+    if (!collection)
+        return undefined;
+    const output = path.join(collection.dir, 'sign-in');
+    return { output, args: [`--output=${output}`], env: {}, done: () => { } };
+}
+/** For a run of one spec. A second run of the same spec replaces the traces of the first. */
+function traceSpec(workDir, config, spec) {
+    if (!collection)
+        return undefined;
+    const { dir, traces } = collection;
+    const name = path.relative(path.resolve(workDir, config.testDir), spec);
+    const output = path.join(dir, 'specs', name);
+    const report = path.join(dir, 'report.json');
+    return {
+        output,
+        reporter: `line,json,${path.join(dir, 'projects.cjs')}`,
+        args: [`--output=${output}`],
+        env: { PLAYWRIGHT_JSON_OUTPUT_FILE: report, PLAYWRIGHT_JSON_OUTPUT_NAME: report },
+        done: () => {
+            const file = (0, safe_paths_1.realPathOrSelf)(spec);
+            const needed = path.join(dir, NEEDED_PROJECTS);
+            traces.set(file, tracesInReport(report, needed, file, output));
+            // The next run must not be read from these.
+            for (const read of [report, needed])
+                fs.rmSync(read, { force: true });
+        },
+    };
+}
+/**
+ * The traces Playwright reports for the failing and flaky tests of the spec.
+ * None for a sign-in: a setup file by its name, or a file of a project that
+ * another one needs.
+ */
+function tracesInReport(report, needed, spec, output) {
+    const testsOf = (suite) => [
+        ...(suite.specs ?? []).flatMap((entry) => entry.tests ?? []),
+        ...(suite.suites ?? []).flatMap(testsOf),
+    ];
+    try {
+        const { config, suites } = JSON.parse(fs.readFileSync(report, 'utf-8'));
+        const neededProjects = JSON.parse(fs.readFileSync(needed, 'utf-8'));
+        const tests = suites
+            // Its run can include files that the spec depends on.
+            .filter((suite) => (0, safe_paths_1.realPathOrSelf)(path.resolve(config.rootDir, suite.file ?? '')) === spec)
+            .flatMap(testsOf);
+        if (/\.setup\./.test(path.basename(spec)) ||
+            tests.some((test) => neededProjects.includes(test.projectName ?? ''))) {
+            core.info('🔐 A sign-in can be in the trace of this file, so no trace of it is uploaded');
+            return [];
+        }
+        return (tests
+            .filter((test) => test.status === 'unexpected' || test.status === 'flaky')
+            .flatMap((test) => test.results ?? [])
+            .flatMap((result) => result.attachments ?? [])
+            // A test can attach any file under any name. Playwright before 1.32 numbers a second trace.
+            .filter((file) => file.name === 'trace' && typeof file.path === 'string')
+            .map((file) => file.path)
+            .filter((file) => /^trace(-\d+)?\.zip$/.test(path.basename(file)))
+            // With preserveOutput: 'never' Playwright has deleted them.
+            .filter((file) => (0, safe_paths_1.isInsideRoot)(output, file) && fs.existsSync(file)));
+    }
+    catch {
+        core.info('📦 No readable Playwright report for this file, so no trace of it is uploaded');
+        return [];
+    }
+}
+
+
+/***/ },
+
 /***/ 925
 (__unused_webpack_module, exports) {
 
@@ -39917,6 +40293,7 @@ const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
 const safe_paths_1 = __nccwpck_require__(3);
 const test_env_1 = __nccwpck_require__(925);
+const spec_traces_1 = __nccwpck_require__(4319);
 const text_1 = __nccwpck_require__(8992);
 const auth_scaffold_1 = __nccwpck_require__(7972);
 const unreachable_1 = __nccwpck_require__(5117);
@@ -40146,33 +40523,41 @@ function ensurePlaywrightConfig(workDir, baseUrl, testDir, withAuthSetup = false
  * stripped from the child environment (test-env.ts). Both the suite run and the
  * sign-in pass go through here so the env invariant lives in one place.
  */
-async function runPlaywrightFile(filter, workDir, config, env = process.env) {
+async function runPlaywrightFile(filter, workDir, config, env = process.env, traced) {
     let stdout = '';
     let stderr = '';
     const overrideConfig = ensureBaseUrlOverride(workDir, config);
-    const args = ['playwright', 'test', filter, '--reporter=line'];
+    const args = ['playwright', 'test', filter, `--reporter=${traced?.reporter ?? 'line'}`];
     if (overrideConfig)
         args.push(`--config=${overrideConfig}`);
-    const exitCode = await exec.exec('npx', args, {
-        cwd: workDir,
-        // Model-authored code runs here — see test-env.ts. Never spread
-        // process.env directly into this call.
-        env: (0, test_env_1.buildTestEnv)(env, {
-            BASE_URL: config.baseUrl,
-            CI: 'true',
-        }),
-        silent: true,
-        listeners: {
-            stdout: (data) => {
-                stdout += data.toString();
+    if (traced)
+        args.push(...traced.args);
+    try {
+        const exitCode = await exec.exec('npx', args, {
+            cwd: workDir,
+            // Model-authored code runs here — see test-env.ts. Never spread
+            // process.env directly into this call.
+            env: (0, test_env_1.buildTestEnv)(env, {
+                BASE_URL: config.baseUrl,
+                CI: 'true',
+                ...traced?.env,
+            }),
+            silent: true,
+            listeners: {
+                stdout: (data) => {
+                    stdout += data.toString();
+                },
+                stderr: (data) => {
+                    stderr += data.toString();
+                },
             },
-            stderr: (data) => {
-                stderr += data.toString();
-            },
-        },
-        ignoreReturnCode: true,
-    });
-    return { exitCode, stdout, stderr };
+            ignoreReturnCode: true,
+        });
+        return { exitCode, stdout, stderr };
+    }
+    finally {
+        traced?.done();
+    }
 }
 function readSetupSource(workDir, config) {
     try {
@@ -40215,13 +40600,15 @@ exports.NO_TESTS_FOUND = /^\s*Error: No tests found/im;
 async function runAuthSetup(workDir, config, env = process.env) {
     const expected = (0, auth_scaffold_1.authSetupPath)(workDir, config.testDir);
     if (fs.existsSync(expected)) {
-        const run = await runPlaywrightFile((0, playwright_config_1.specFilter)(workDir, expected), workDir, config, env);
+        const filter = (0, playwright_config_1.specFilter)(workDir, expected);
+        const run = await runPlaywrightFile(filter, workDir, config, env, (0, spec_traces_1.traceSignIn)());
         const notCollected = run.exitCode !== 0 && exports.NO_TESTS_FOUND.test(`${run.stdout}\n${run.stderr}`);
         if (!notCollected)
             return run;
         core.info(`🔐 This repo's Playwright config does not run ${config.testDir}/${auth_scaffold_1.AUTH_SETUP_FILENAME}; looking for ${auth_scaffold_1.AUTH_SETUP_FILENAME} elsewhere`);
     }
-    return runPlaywrightFile((0, playwright_config_1.fileFilter)(auth_scaffold_1.AUTH_SETUP_FILENAME), workDir, config, env);
+    const filter = (0, playwright_config_1.fileFilter)(auth_scaffold_1.AUTH_SETUP_FILENAME);
+    return runPlaywrightFile(filter, workDir, config, env, (0, spec_traces_1.traceSignIn)());
 }
 /**
  * Sign in before the suite runs. Specs are executed one file at a time
@@ -40432,19 +40819,24 @@ function lastNavigation(testSource) {
  * each, so the last attempt wins, and a file filter that also matched another
  * spec does not get that spec's page in here. The printed paths come from
  * output model-written code can also print to, so only an error-context.md
- * inside the repo is read. What leaves the runner is its snapshot section
+ * inside the repo or this run's output folder is read. What leaves the runner is its snapshot section
  * and, when the test source shows one, the target of the test's last
  * page.goto before the failing line (see lastNavigation).
  * The result is at most MAX_PAGE_SNAPSHOT characters.
  */
-function readPageSnapshot(output, workDir, specFile) {
+function readPageSnapshot(output, workDir, specFile, 
+/** Playwright's output folder for this run, when it is not in the repo. */
+outputDir) {
     // Playwright dims this line when FORCE_COLOR is set in the workflow.
     // eslint-disable-next-line no-control-regex
     const plain = output.replace(/\x1b\[[0-9;]*m/g, '');
     const byTest = new Map();
     for (const [, rel] of plain.matchAll(/^\s*Error Context:\s*(\S*error-context\.md)\s*$/gm)) {
-        const file = path.resolve(workDir, rel);
-        if (path.basename(file) !== 'error-context.md' || !(0, safe_paths_1.isInsideRoot)(workDir, file))
+        // Playwright prints it relative to the real path of its working directory.
+        const file = path.resolve((0, safe_paths_1.realPathOrSelf)(workDir), rel);
+        if (path.basename(file) !== 'error-context.md')
+            continue;
+        if (![workDir, outputDir].some((root) => root && (0, safe_paths_1.isInsideRoot)(root, file)))
             continue;
         let text;
         try {
@@ -40585,7 +40977,8 @@ function fitSnapshot(tree, budget) {
 async function runSpec(test, filePath, config, workDir) {
     const startTime = Date.now();
     try {
-        const { exitCode, stdout, stderr } = await runPlaywrightFile((0, playwright_config_1.specFilter)(workDir, filePath), workDir, config);
+        const traced = (0, spec_traces_1.traceSpec)(workDir, config, filePath);
+        const { exitCode, stdout, stderr } = await runPlaywrightFile((0, playwright_config_1.specFilter)(workDir, filePath), workDir, config, process.env, traced);
         const duration = Date.now() - startTime;
         const passed = exitCode === 0;
         if (passed) {
@@ -40609,7 +41002,7 @@ async function runSpec(test, filePath, config, workDir) {
             error: stderr || stdout,
             stdout,
             pageSnapshot: config.sendPageSnapshot
-                ? readPageSnapshot(`${stdout}\n${stderr}`, workDir, path.relative(workDir, filePath))
+                ? readPageSnapshot(`${stdout}\n${stderr}`, workDir, path.relative(workDir, filePath), traced?.output)
                 : undefined,
         };
     }
@@ -40778,23 +41171,20 @@ const core = __importStar(__nccwpck_require__(7484));
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
 const MAX_TRACE_SIZE = 50 * 1024 * 1024; // keep in sync with greenci-api /v1/traces
-function findZipFiles(dir) {
-    if (!fs.existsSync(dir))
-        return [];
-    const results = [];
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory())
-            results.push(...findZipFiles(full));
-        else if (entry.name.endsWith('.zip'))
-            results.push(full);
-    }
-    return results;
+/** Per run. The API counts requests over one minute, so a wait of that length frees all of them. */
+const MAX_WAITS = 3;
+const MAX_WAIT_SECONDS = 60;
+function secondsUntilReset(res) {
+    // Against the clock of the API: the runner's own can be wrong.
+    const now = Date.parse(res.headers?.get('Date') ?? '') || Date.now();
+    const seconds = Number(res.headers?.get('X-RateLimit-Reset')) - Math.floor(now / 1000);
+    return seconds > 0 ? Math.min(seconds, MAX_WAIT_SECONDS) : MAX_WAIT_SECONDS;
 }
-async function uploadTraces(testResultsDir, apiUrl, apiKey, projectId, runId, 
+async function uploadTraces(testResultsDir, 
+/** In testResultsDir; their paths below it name them on the dashboard. */
+traceFiles, apiUrl, apiKey, projectId, runId, 
 /** The run's page-snapshot setting; false adds the notice below. */
 sendPageSnapshot = true) {
-    const traceFiles = findZipFiles(testResultsDir);
     if (traceFiles.length === 0) {
         core.info('📦 No trace files found to upload.');
         return;
@@ -40808,17 +41198,20 @@ sendPageSnapshot = true) {
             'and they contain DOM snapshots and screenshots of failing pages. Remove project-id to keep page content on the runner.');
     }
     core.info(`📦 Uploading ${traceFiles.length} trace file(s) to GreenCI dashboard...`);
-    for (const filePath of traceFiles) {
+    let waits = 0;
+    for (const [index, filePath] of traceFiles.entries()) {
         const testFilename = path.relative(testResultsDir, filePath);
+        // A line break in a file name must not start a line of the log, where it could be a command.
+        const label = testFilename.replace(/[\r\n]/g, ' ');
         try {
             // The API rejects traces over 50MB — skip early instead of base64-encoding them
             const { size } = fs.statSync(filePath);
             if (size > MAX_TRACE_SIZE) {
-                core.warning(`Skipping ${testFilename}: ${(size / 1024 / 1024).toFixed(1)}MB exceeds the 50MB trace limit`);
+                core.warning(`Skipping ${label}: ${(size / 1024 / 1024).toFixed(1)}MB exceeds the 50MB trace limit`);
                 continue;
             }
             const fileBase64 = fs.readFileSync(filePath).toString('base64');
-            const res = await fetch(`${apiUrl}/v1/traces`, {
+            const request = {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -40830,16 +41223,28 @@ sendPageSnapshot = true) {
                     test_filename: testFilename,
                     file_base64: fileBase64,
                 }),
-            });
+            };
+            let res = await fetch(`${apiUrl}/v1/traces`, request);
+            while (res.status === 429 && waits < MAX_WAITS) {
+                waits++;
+                const seconds = secondsUntilReset(res);
+                core.info(`  ⏳ GreenCI takes no more uploads this minute; waiting ${seconds} seconds`);
+                await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+                res = await fetch(`${apiUrl}/v1/traces`, request);
+            }
+            if (res.status === 429) {
+                core.warning(`${traceFiles.length - index} trace file(s) were not uploaded: too many for one run`);
+                return;
+            }
             if (!res.ok) {
-                core.warning(`Trace upload failed for ${testFilename}: ${res.status} ${res.statusText}`);
+                core.warning(`Trace upload failed for ${label}: ${res.status} ${res.statusText}`);
             }
             else {
-                core.info(`  ✅ Uploaded ${testFilename}`);
+                core.info(`  ✅ Uploaded ${label}`);
             }
         }
         catch (err) {
-            core.warning(`Trace upload error for ${testFilename}: ${err instanceof Error ? err.message : err}`);
+            core.warning(`Trace upload error for ${label}: ${err instanceof Error ? err.message : err}`);
         }
     }
 }
