@@ -334,7 +334,8 @@ export async function runPlaywrightFile(
       },
       ignoreReturnCode: true,
     });
-    return { exitCode, stdout, stderr };
+    const shown = traced?.shown ?? ((text: string) => text);
+    return { exitCode, stdout: shown(stdout), stderr: shown(stderr) };
   } finally {
     traced?.done();
   }
@@ -403,7 +404,7 @@ export async function runAuthSetup(
   const expected = authSetupPath(workDir, config.testDir);
   if (fs.existsSync(expected)) {
     const filter = specFilter(workDir, expected);
-    const run = await runPlaywrightFile(filter, workDir, config, env, traceSignIn(workDir));
+    const run = await runPlaywrightFile(filter, workDir, config, env, traceSignIn());
     const notCollected = run.exitCode !== 0 && NO_TESTS_FOUND.test(`${run.stdout}\n${run.stderr}`);
     if (!notCollected) return run;
     core.info(
@@ -411,7 +412,7 @@ export async function runAuthSetup(
     );
   }
   const filter = fileFilter(AUTH_SETUP_FILENAME);
-  return runPlaywrightFile(filter, workDir, config, env, traceSignIn(workDir));
+  return runPlaywrightFile(filter, workDir, config, env, traceSignIn());
 }
 
 /**

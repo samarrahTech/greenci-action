@@ -12,8 +12,6 @@ import { assertNoLinks, isInsideRoot, realPathOrSelf } from './safe-paths';
  * Playwright's default folder, which workflows keep as an artifact.
  */
 export const SPEC_RESULTS_DIR = path.join('test-results', 'greenci');
-/** Apart from the specs, and removed after the run, like all that a sign-in leaves (see removeSignIn). */
-const SIGN_IN_RESULTS_DIR = path.join('test-results', 'greenci-sign-in');
 
 /** What a Playwright run needs so that its traces can be collected. */
 export interface TracedRun {
@@ -22,6 +20,8 @@ export interface TracedRun {
   env: Record<string, string>;
   /** Call it when Playwright has ended. */
   done: () => void;
+  /** Playwright's output with the paths where the files are after done(). */
+  shown?: (text: string) => string;
 }
 
 /** The traces to upload, by the real path of the spec. Null while the traces of this run are not uploaded. */
@@ -59,27 +59,34 @@ function emptyFolder(workDir: string, folder: string): void {
 }
 
 /**
- * Remove what a sign-in left. The typed password is in its trace, and as text
- * in Playwright's error-context.md; workflows keep test-results as an artifact.
+ * Playwright writes outside the workspace, and only what may stay is copied
+ * into test-results. What a sign-in typed is in its trace, and as text in
+ * Playwright's error-context.md. Removing that from the workspace afterwards
+ * is too late for a cancelled job, and too early for a worker that still
+ * writes when Playwright has ended, as after a globalTimeout.
  */
-function removeSignIn(workDir: string, folder: string): void {
-  try {
-    emptyFolder(workDir, folder);
-  } catch (err) {
-    core.warning(
-      `${folder} was not removed and can hold a password: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
+function outsideFolder(): { dir: string; output: string; remove: () => void } {
+  const dir = fs.mkdtempSync(
+    path.join(realPathOrSelf(process.env.RUNNER_TEMP || os.tmpdir()), 'greenci-playwright-')
+  );
+  return {
+    dir,
+    output: path.join(dir, 'output'),
+    remove: () => {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch (err) {
+        core.warning(`${dir} was not removed: ${err instanceof Error ? err.message : err}`);
+      }
+    },
+  };
 }
 
-/** For a run of the sign-in. Undefined while traces are not collected. */
-export function traceSignIn(workDir: string): TracedRun | undefined {
+/** For a run of the sign-in, whose output is not kept. Undefined while traces are not collected. */
+export function traceSignIn(): TracedRun | undefined {
   if (!collected) return undefined;
-  return {
-    args: [`--output=${SIGN_IN_RESULTS_DIR}`],
-    env: {},
-    done: () => removeSignIn(workDir, SIGN_IN_RESULTS_DIR),
-  };
+  const { output, remove } = outsideFolder();
+  return { args: [`--output=${output}`], env: {}, done: remove };
 }
 
 /** For a run of one spec. A second run of the same spec replaces the traces of the first. */
@@ -94,30 +101,62 @@ export function traceSpec(
     SPEC_RESULTS_DIR,
     path.relative(path.resolve(workDir, config.testDir), spec)
   );
-  // Not in the workspace: the report quotes the output of the tests.
-  const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-report-'));
-  const report = path.join(reportDir, 'report.json');
+  const { dir, output, remove } = outsideFolder();
+  const report = path.join(dir, 'report.json');
   return {
     reporter: 'line,json',
-    args: [`--output=${folder}`],
+    args: [`--output=${output}`],
     env: { PLAYWRIGHT_JSON_OUTPUT_FILE: report, PLAYWRIGHT_JSON_OUTPUT_NAME: report },
     done: () => {
       const real = realPathOrSelf(spec);
-      runs.set(real, { folder, traces: tracesInReport(report, real, workDir, folder) });
-      for (const [file, run] of runs) {
-        if (!/\.setup\./.test(path.basename(file)) && !dependencies.has(file)) continue;
-        if (fs.existsSync(path.join(workDir, run.folder)))
-          core.info('🔐 Removed the Playwright output of a sign-in file: it can hold a password');
-        removeSignIn(workDir, run.folder);
-        run.traces = [];
+      const own = ownResults(report, real, output);
+      const run = { folder, traces: [] as string[] };
+      runs.set(real, run);
+      for (const [file, { folder: kept }] of runs)
+        if (isSignIn(file)) {
+          runs.set(file, { folder: kept, traces: [] });
+          removeResults(workDir, kept);
+        }
+      if (isSignIn(real)) {
+        core.info('🔐 The Playwright output of a sign-in file is not kept: it can hold a password');
+      } else if (removeResults(workDir, folder)) {
+        run.traces = keepResults(own, output, path.join(workDir, folder));
       }
-      try {
-        fs.rmSync(reportDir, { recursive: true, force: true });
-      } catch (err) {
-        core.warning(`${reportDir} was not removed: ${err instanceof Error ? err.message : err}`);
-      }
+      remove();
     },
+    shown: (text) =>
+      text
+        .replaceAll(path.relative(realPathOrSelf(workDir), output), folder)
+        .replaceAll(output, path.join(workDir, folder)),
   };
+}
+
+/** Copies the results, and returns where the traces are now. */
+function keepResults(own: OwnResults, output: string, target: string): string[] {
+  try {
+    for (const entry of own.entries)
+      fs.cpSync(path.join(output, entry), path.join(target, entry), { recursive: true });
+  } catch (err) {
+    core.warning(
+      `Playwright's output was not kept: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  // With preserveOutput: 'never' Playwright has deleted them.
+  return own.traces.map((trace) => path.join(target, trace)).filter((file) => fs.existsSync(file));
+}
+
+function isSignIn(file: string): boolean {
+  return /\.setup\./.test(path.basename(file)) || dependencies.has(file);
+}
+
+function removeResults(workDir: string, folder: string): boolean {
+  try {
+    emptyFolder(workDir, folder);
+    return true;
+  } catch (err) {
+    core.warning(`${folder} was not removed: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
 }
 
 interface ReportSuite {
@@ -131,15 +170,19 @@ interface ReportSuite {
   }[];
 }
 
+interface OwnResults {
+  entries: string[];
+  traces: string[];
+}
+
 /**
- * The traces Playwright reports for the failing and flaky tests of the spec.
- * Its run can include files that the spec depends on, such as a sign-in. Then
- * only the folders of the spec's own tests stay, and none when the report
- * cannot tell which those are.
+ * What Playwright wrote for the tests of the spec: the entries of its output
+ * folder, and the traces of the failing and flaky tests in it. A run can
+ * include files that the spec depends on, such as a sign-in. Then only the
+ * folders of the spec's own tests count, and none when the report cannot tell
+ * which those are.
  */
-function tracesInReport(report: string, spec: string, workDir: string, folder: string): string[] {
-  const resultsDir = path.join(workDir, folder);
-  const root = realPathOrSelf(resultsDir);
+function ownResults(report: string, spec: string, output: string): OwnResults {
   const filesOf = (suite: ReportSuite, onlyFailed: boolean): { name?: string; path: string }[] => [
     ...(suite.specs ?? [])
       .flatMap((entry) => entry.tests ?? [])
@@ -147,9 +190,8 @@ function tracesInReport(report: string, spec: string, workDir: string, folder: s
       .flatMap((test) => test.results ?? [])
       .flatMap((result) => result.attachments ?? [])
       .flatMap(({ name, path: file }) =>
-        typeof file === 'string' && isInsideRoot(root, file)
-          ? // Playwright can know the workspace by another path.
-            [{ name, path: path.relative(root, realPathOrSelf(file)) }]
+        typeof file === 'string' && isInsideRoot(output, file)
+          ? [{ name, path: path.relative(output, realPathOrSelf(file)) }]
           : []
       ),
     ...(suite.suites ?? []).flatMap((inner) => filesOf(inner, onlyFailed)),
@@ -162,28 +204,24 @@ function tracesInReport(report: string, spec: string, workDir: string, folder: s
     const fileOf = (suite: ReportSuite) =>
       realPathOrSelf(path.resolve(config.rootDir, suite.file ?? ''));
     const own = suites.filter((suite) => fileOf(suite) === spec);
-    if (own.length < suites.length) {
-      for (const suite of suites) if (fileOf(suite) !== spec) dependencies.add(fileOf(suite));
-      const keep = new Set(
-        own.flatMap((suite) => filesOf(suite, false)).map((file) => file.path.split(path.sep)[0])
-      );
-      for (const entry of fs.existsSync(resultsDir) ? fs.readdirSync(resultsDir) : [])
-        if (!keep.has(entry)) removeSignIn(workDir, path.join(folder, entry));
-    }
-    return (
-      own
+    for (const suite of suites) if (fileOf(suite) !== spec) dependencies.add(fileOf(suite));
+    const named = new Set(
+      own.flatMap((suite) => filesOf(suite, false)).map((file) => file.path.split(path.sep)[0])
+    );
+    return {
+      entries: (fs.existsSync(output) ? fs.readdirSync(output) : []).filter(
+        (entry) => own.length === suites.length || named.has(entry)
+      ),
+      traces: own
         .flatMap((suite) => filesOf(suite, true))
         // A test can attach any file under any name. Playwright before 1.32 numbers a second trace.
         .filter(
           (file) => file.name === 'trace' && /^trace(-\d+)?\.zip$/.test(path.basename(file.path))
         )
-        .map((file) => path.join(resultsDir, file.path))
-        // With preserveOutput: 'never' Playwright has deleted them.
-        .filter((file) => fs.existsSync(file))
-    );
+        .map((file) => file.path),
+    };
   } catch {
     core.info('📦 No readable Playwright report for this file, so its output is not kept');
-    removeSignIn(workDir, folder);
-    return [];
+    return { entries: [], traces: [] };
   }
 }
