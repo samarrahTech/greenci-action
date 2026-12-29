@@ -26,32 +26,40 @@ const HTML: Record<string, string> = {
 
 const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
 
-/** A password character, or a run of the same kind, in every form Playwright and URLs write it. */
-function anyForm(part: string): string {
+/** An address inside an address has its percent signs encoded again. */
+const PERCENT = '%(?:25){0,3}';
+const BACKSLASH = `(?:\\\\|${PERCENT}5[Cc])`;
+
+/** A part of the password in every form Playwright and URLs write it. */
+function anyForm(part: string, i: number, parts: string[]): string {
+  // Each level of quotes doubles a backslash. The last ones can belong to what follows.
+  if (part.startsWith('\\')) return `${BACKSLASH}{${part.length},${4 * part.length + 3}}`;
+  const escapes = parts[i - 1]?.startsWith('\\') ? '' : `${BACKSLASH}{0,3}`;
   const code = part.charCodeAt(0).toString(16).padStart(2, '0');
-  if (/^[a-z0-9]$/i.test(part)) return `(?:${part}|\\\\{1,2}x${code})`;
+  const hex = `\\\\{1,2}x${code}`;
+  if (/^[a-z0-9]$/i.test(part)) return `(?:${part}|${hex})`;
   // Playwright shows a run of white space as one space, and a URL can have + for it.
-  if (/^[\s+]/.test(part)) return '(?:\\\\{0,3}[\\s+]|%20|%2[Bb]|\\\\{1,2}x20)+';
-  // Each level of quotes doubles a backslash.
-  if (part.startsWith('\\')) return `(?:\\\\|%5[Cc]){${part.length},${4 * part.length}}`;
-  const percent = [...Buffer.from(part[0] === "'" ? "'" : part)]
-    .map((byte) => `%${byte.toString(16).padStart(2, '0')}`)
-    .map((byte) => byte.replace(/[a-f]/g, (hex) => `[${hex}${hex.toUpperCase()}]`))
+  if (i > 0 && /^[\s+]/.test(part))
+    return `(?:${escapes}[\\s+]|${PERCENT}(?:20|2[Bb])|\\\\{1,2}x20)+`;
+  const apostrophes = part[0] === "'";
+  const char = apostrophes ? "'" : part;
+  const percent = [...Buffer.from(char)]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .map((byte) => PERCENT + byte.replace(/[a-f]/g, (x) => `[${x}${x.toUpperCase()}]`))
     .join('');
-  const html = HTML[part[0]] ? `|${HTML[part[0]]}` : '';
-  const plain = literal(part[0] === "'" ? "'" : part);
-  const form = `(?:(?:\\\\|%5[Cc]){0,3}(?:${percent}|${plain})|\\\\{1,2}x${code}${html})`;
+  const html = HTML[char] ? `|${HTML[char]}` : '';
+  const form = `(?:${escapes}(?:${percent}|${literal(char)})|${hex}${html})`;
   // YAML doubles an apostrophe.
-  return part[0] === "'" ? `${form}{${part.length},${2 * part.length}}` : form;
+  return apostrophes ? `${form}{${part.length},${2 * part.length}}` : form;
 }
 
 /** Where Playwright cuts a long text, also in the middle of a character's form. */
-const CUT = '(?:%[0-9A-Fa-f]?|\\\\{1,3})?(?:…|\\.{3})';
+const CUT = `(?:${PERCENT}[0-9A-Fa-f]?|\\\\{1,3})?(?:…|\\.{3})`;
 
 /** The password, or the start of it before a cut. */
 function passwordPattern(password: string): string {
   if (password.length > 1000) return literal(password);
-  const forms = (password.match(/[\s+]+|\\+|'+|[^\s\\'+]/gu) ?? []).map(anyForm);
+  const forms = (password.match(/^\+|[\s+]+|\\+|'+|[^\s\\'+]/gu) ?? []).map(anyForm);
   const start = forms.splice(0, 4).join('');
   return start + forms.reduceRight((rest, form) => `(?:${form}${rest}|${CUT})`, '');
 }
@@ -62,14 +70,14 @@ const MARKERS = /(^[ \t]*Error Context:.*$|\b(?:Error: )?No tests found\b|\bnet:
 /** Name and password of an HTTP sign-in, in Base64. */
 const BASIC = /\b(basic\s+)([\w+/-]{4,}={0,2})/gi;
 
-/** Replace the value of TEST_USER_PASSWORD in Playwright's output. Its colors go too. */
+/** Replace the value of TEST_USER_PASSWORD in Playwright's output. Its colors and cursor moves go too. */
 export function hideTestPassword(text: string, env: NodeJS.ProcessEnv = process.env): string {
   const password = env.TEST_USER_PASSWORD?.trim();
   if (!password) return text;
   const isWord = /^[a-z]+$/i.test(password) || password.length < 8;
   /** A word has none of these characters around it. */
   const pattern = (before: string, after: string) => {
-    const start = `(?:(?<=\\\\[nrt]|%[0-9A-Fa-f]{2}|[(\\s]/)|(?<!${before}))`;
+    const start = `(?:(?<=\\\\[nrt]|${PERCENT}[0-9A-Fa-f]{2}|[(\\s]/)|(?<!${before}))`;
     const found = passwordPattern(password);
     return new RegExp(isWord ? `${start}${found}(?!${after})` : found, 'gu');
   };
@@ -79,7 +87,7 @@ export function hideTestPassword(text: string, env: NodeJS.ProcessEnv = process.
     text
       // They stand before a value, and in the middle of it where it differs.
       // eslint-disable-next-line no-control-regex
-      .replace(/\x1b\[[0-9;]*m/g, '')
+      .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
       .replace(BASIC, (match, start: string, code: string) =>
         Buffer.from(code, 'base64').includes(':') ? start + HIDDEN : match
       )
@@ -95,6 +103,13 @@ export function hideTestPassword(text: string, env: NodeJS.ProcessEnv = process.
               .replace(inText, HIDDEN)
       )
       .join('')
+      // A suggested locator leaves out the digits at the end of a text.
+      .replace(/ aka .*$/gm, (locator) => {
+        const short = password.replace(/[\d.,]+$/, '');
+        return short.length < 4 || short === password
+          ? locator
+          : hideTestPassword(locator, { TEST_USER_PASSWORD: short });
+      })
   );
 }
 

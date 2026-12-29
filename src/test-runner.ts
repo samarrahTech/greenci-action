@@ -743,7 +743,7 @@ export function readPageSnapshot(
     // the same test in chromium apart from the same test in firefox. Keyed by
     // name alone, one project's page silently replaced the other's.
     const folder = path.basename(path.dirname(file)).replace(/-retry\d+$/, '');
-    const name = info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder;
+    const name = hideTestPassword(info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder);
     // a later retry replaces the earlier attempt's page
     byTest.set(`${name}\u0000${folder}`, {
       name,

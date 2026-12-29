@@ -67,6 +67,12 @@ describe('hideTestPassword (GC-609)', () => {
       JSON.stringify(JSON.stringify({ p: `a"b\\c'd e` })),
       '"{\\"p\\":\\"***\\"}"',
     ],
+    [
+      'a quote after a backslash, as JSON in a quoted string',
+      'pw\\"12345',
+      JSON.stringify(JSON.stringify('pw\\"12345')),
+      '"\\"***\\""',
+    ],
     ['cut with three dots', 'S3cretPassw0rd', 'text: S3cretPa... S3c...', 'text: *** S3c...'],
     [
       'cut inside a character',
@@ -77,6 +83,28 @@ describe('hideTestPassword (GC-609)', () => {
     ['with dots in it', 'S3cret...abc', 'S3cret...abc S3cret...', '*** ***'],
     ['escaped for a pattern', "My'S-pw 9", '/\\x4dy\\x27S\\x2dpw\\x209/', '/***/'],
     ['plus in a pattern', 'a+b-cd1e', '/a\\+b-cd1e/', '/***/'],
+    [
+      'in an address inside an address',
+      'Te%t"12 4',
+      `?next=${encodeURIComponent(`/a?p=${encodeURIComponent('Te%t"12 4')}`)} ${encodeURIComponent(encodeURIComponent('Te%t"12 4')).slice(0, 18)}…`,
+      '?next=%2Fa%3Fp%3D*** ***',
+    ],
+    [
+      'word in an address inside an address',
+      'sunshine',
+      '?a=%253Dsunshine%2526',
+      '?a=%253D***%2526',
+    ],
+    ['word after a cursor move', 'sunshine', '\x1b[1A\x1b[2Ksunshine', '***'],
+    [
+      'without its last digits in a suggested locator',
+      'Test@1234',
+      "1) <p>Test@1234</p> aka getByText('Test@')\n Test@",
+      "1) <p>***</p> aka getByText('***')\n Test@",
+    ],
+    ['mostly digits', 'is12345678', "x aka getByText('it is')", "x aka getByText('it is')"],
+    ['plus and spaces at the start', '+  ab1', 'fill("+ ab1")', 'fill("***")'],
+    ['plus at the start', '+ab1', 'x +ab1 %2Bab1', 'x *** ***'],
     ['only apostrophes', "''''x", `${"'".repeat(100)} ${"'".repeat(8)}x`, `${"'".repeat(100)} ***`],
     ['plus and space', 'a + + + b-c', `a${'+'.repeat(1000)} a+%2B+b-c`, `a${'+'.repeat(1000)} ***`],
     ['very long', 'aB3$'.repeat(2000), `x ${'aB3$'.repeat(2000)} y`, 'x *** y'],
@@ -145,9 +173,15 @@ describe('hideTestPassword (GC-609)', () => {
   });
 
   it('takes no long time on large output', () => {
-    const text = `${'\\'.repeat(2e5)}${'\r'.repeat(2e5)}${"'".repeat(2e5)}${'a b+ '.repeat(1e5)}`;
+    const text = `${'\\'.repeat(2e5)}${'\r'.repeat(2e5)}${"'".repeat(2e5)}${' '.repeat(2e5)}${'\\ '.repeat(60)}${'a b+ '.repeat(1e5)}`;
     const started = Date.now();
-    for (const pw of ['\\'.repeat(60) + 'x', "'".repeat(40) + 'x', 'a + + + bx1', 'sunshine'])
+    for (const pw of [
+      '\\'.repeat(60) + 'x',
+      "'".repeat(40) + 'x',
+      'a + + + bx1',
+      '+ab1',
+      '\\ '.repeat(12) + 'x',
+    ])
       hide(text, pw);
     expect(Date.now() - started).toBeLessThan(10_000);
   });
@@ -272,5 +306,19 @@ describe('a failing spec that typed the password (GC-609)', () => {
     expect(readPageSnapshot('Error Context: error-context.md', work)).toBe(
       '- textbox "***" [ref=e3]: ***'
     );
+  });
+
+  it('hides it in the title of a test', () => {
+    for (const name of ['a', 'b']) {
+      fs.mkdirSync(path.join(work, name));
+      fs.writeFileSync(
+        path.join(work, name, 'error-context.md'),
+        `# Test info\n\n- Name: ${name} >> with S3cretPassw0rd\n\n# Page snapshot\n\n- text: ${name}\n`
+      );
+    }
+    const output = 'Error Context: a/error-context.md\nError Context: b/error-context.md';
+    const shown = readPageSnapshot(output, work);
+    expect(shown).toContain('a >> with ***');
+    expect(shown).not.toContain('S3cret');
   });
 });
