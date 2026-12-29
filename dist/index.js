@@ -35942,6 +35942,16 @@ async function run() {
         }
         const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
         const state = {};
+        let sendTraces = (0, test_runner_1.collectsTraces)(config);
+        if (sendTraces) {
+            try {
+                (0, test_runner_1.clearSpecResults)(workDir);
+            }
+            catch (err) {
+                sendTraces = false;
+                core.warning(`Traces are not uploaded: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
         let report;
         if (testableFiles.length === 0) {
             core.info('No testable files changed. Skipping test generation; running the committed suite.');
@@ -36017,11 +36027,9 @@ async function run() {
         if (config.apiKey && !ranNothing) {
             await (0, results_uploader_1.uploadResults)(config.greenCIApiUrl, config.apiKey, prContext, report);
         }
-        const projectId = config.projectId;
-        if (config.apiKey && projectId) {
+        if (config.apiKey && config.projectId && sendTraces) {
             const runIdStr = process.env.GITHUB_RUN_ID || 'unknown';
-            const testResultsDir = path.join(workDir, 'test-results');
-            await (0, trace_uploader_1.uploadTraces)(testResultsDir, config.greenCIApiUrl, config.apiKey, projectId, runIdStr, config.sendPageSnapshot);
+            await (0, trace_uploader_1.uploadTraces)(path.join(workDir, test_runner_1.SPEC_RESULTS_DIR), path.resolve(workDir, config.testDir), config.greenCIApiUrl, config.apiKey, config.projectId, runIdStr, config.sendPageSnapshot);
         }
         // 8. Set outputs
         core.setOutput('tests-generated', String(report.testsGenerated));
@@ -37877,7 +37885,9 @@ exports.parseTestsFromResponse = parseTestsFromResponse;
 exports.parseNoTestsReason = parseNoTestsReason;
 exports.parseGenerateResponse = parseGenerateResponse;
 exports.parseHealVerdict = parseHealVerdict;
-exports.extractCode = extractCode;
+exports.extractSpec = extractSpec;
+exports.readSpec = readSpec;
+exports.readHeal = readHeal;
 const safe_paths_1 = __nccwpck_require__(3);
 /**
  * Prompts and response parsing for BYO-LLM providers (anthropic, openai).
@@ -38134,8 +38144,58 @@ Your job:
  * of English that failed with a SyntaxError and, with auto-commit on, could be
  * committed.
  */
-const CODE_BLOCK = /```[ \t]*[A-Za-z0-9+#._-]*[ \t]*\r?\n([\s\S]*?)```/g;
+const FENCE = /^[ \t>]*(`{3,})([^`]*)$/;
+/** After a label or a list number. */
+const LABELLED_FENCE = /[\s:*)}](`{3,})([^`\s]*)\s*$/;
+/** Right behind the last statement of the code. */
+const GLUED_FENCE = /^(.*[;})])[ \t]*(`{3,})\s*$/;
+/**
+ * The fenced blocks of a response, with any tag, LF or CRLF, except diffs.
+ * Close to Markdown, so that backticks in the code stay: a block ends at a
+ * fence with as many backticks and no tag. One that never ends is left out.
+ */
+function fencedBlocks(content) {
+    const blocks = [];
+    let open = null;
+    for (const line of content.split('\n')) {
+        const fence = line.match(FENCE);
+        if (!open) {
+            const start = fence ?? line.match(LABELLED_FENCE);
+            if (start)
+                open = {
+                    ticks: start[1].length,
+                    diff: /^\s*diff\b/.test(start[2]),
+                    quoted: /^\s*>/.test(line),
+                    lines: [],
+                };
+            continue;
+        }
+        const glued = line.match(GLUED_FENCE);
+        const ends = fence
+            ? fence[1].length >= open.ticks && !/^\w/.test(fence[2])
+            : glued !== null && glued[2].length >= open.ticks;
+        if (glued && ends)
+            open.lines.push(glued[1]);
+        if (!ends)
+            open.lines.push(open.quoted ? line.replace(/^\s*> ?/, '') : line);
+        else {
+            if (!open.diff)
+                blocks.push(open.lines.join('\n'));
+            open = null;
+        }
+    }
+    return blocks.flatMap((block) => {
+        if (!block.trim())
+            return [];
+        // A whole answer in a fence, or prose that ended in backticks. Its inner fence may have ended it.
+        const wrapper = /^[ \t>]*`{3,}\w/m.test(block) && !STARTS_AS_CODE.test(block.trim());
+        return wrapper ? fencedBlocks(`${block}\n\`\`\``) : [block];
+    });
+}
+/** How a spec begins. */
+const STARTS_AS_CODE = /^(?:import\b|export\b|(?:const|let|var)\s[^=\n]+=|(?:async function|function|class|interface|type|enum)\s+\w+\s*[({=<]|(?:test|it|describe)[.(]|\/[/*]|['"]use )/;
 const FILENAME_HINT = /^[ \t]*\/\/[ \t]*filename:[ \t]*(.+?)[ \t]*\r?\n/i;
+const CALLS_TEST = /(?<![.\w])(?:test|it|describe)\s*(?:\.\w+\s*)*\(/;
 /** Code rather than prose. Deliberately shallow; see greenci-api looksLikeTest. */
 function looksLikeTest(code) {
     const s = code.trim();
@@ -38143,12 +38203,12 @@ function looksLikeTest(code) {
         return false;
     if (/from\s+['"]@playwright\/test['"]/.test(s))
         return true;
-    return /\b(test|it|describe)\s*(\.\w+)?\s*\(/.test(s);
+    return CALLS_TEST.test(s);
 }
 function parseTestsFromResponse(content) {
     const tests = [];
-    for (const match of content.matchAll(CODE_BLOCK)) {
-        let body = match[1] ?? '';
+    for (const block of fencedBlocks(content)) {
+        let body = block;
         let hinted;
         const hint = body.match(FILENAME_HINT);
         if (hint) {
@@ -38204,37 +38264,216 @@ function extractDescription(code) {
         return testMatch[1];
     return 'Generated test';
 }
+const CLASSIFICATION = /["']classification["']\s*:\s*["']([^"'\n]*)["']/g;
+const APP_BUG = 'app-bug-suspected';
+/** Longer than any verdict; keeps the search for its braces short. */
+const VERDICT_MAX = 4000;
 /**
- * Parse the "VERDICT: {...}" line the self-healing prompt asks for.
- * Falls back to a low-confidence test-issue verdict when absent/malformed.
+ * Parse the verdict the self-healing prompt asks for, wherever and however the
+ * model wrote it. Falls back to a low-confidence test-issue verdict so healing
+ * still works with models/responses that omit it. `rest` is the content
+ * without the verdict.
  */
 function parseHealVerdict(content) {
-    const match = content.match(/^\s*VERDICT:\s*(\{.*\})\s*$/m);
-    const fallback = {
-        classification: 'test-issue',
-        confidence: 0.5,
-        reasoning: 'Model did not return a verdict',
-    };
-    if (!match)
-        return { verdict: fallback, rest: content };
-    const rest = content.replace(match[0], '').trim();
-    try {
-        const raw = JSON.parse(match[1]);
-        const classification = raw.classification === 'app-bug-suspected' ? 'app-bug-suspected' : 'test-issue';
-        const confidence = typeof raw.confidence === 'number' ? Math.min(Math.max(raw.confidence, 0), 1) : 0.5;
+    const code = fencedBlocks(content).filter(isCode);
+    const found = [...content.matchAll(CLASSIFICATION)]
+        .slice(0, 50)
+        .flatMap(({ index, 1: value }) => {
+        const known = value === APP_BUG || value === 'test-issue';
+        const line = content
+            .slice(content.lastIndexOf('\n', index) + 1)
+            .split('\n', 1)[0]
+            .trim();
+        if (!code.some((block) => block.includes(line)))
+            return [{ index, value, known, place: null }];
+        // Anything in the code that is not surely the verdict belongs to the test.
+        const place = known ? placeInCode(content, index) : null;
+        return place ? [{ index, value, known, place }] : [];
+    });
+    // The model may quote another verdict too; the prompt prefers this one in doubt.
+    const match = found.find(({ value }) => value === APP_BUG) ?? found.find(({ known }) => known) ?? found[0];
+    if (!match) {
         return {
-            verdict: { classification, confidence, reasoning: String(raw.reasoning ?? '') },
-            rest,
+            verdict: {
+                classification: 'test-issue',
+                confidence: 0.5,
+                reasoning: 'Model did not return a verdict',
+            },
+            rest: content,
         };
     }
-    catch {
-        return { verdict: fallback, rest };
-    }
+    const { raw, start, end } = readVerdict(content, match.index, match.place);
+    const confidence = typeof raw.confidence === 'number' ? Math.min(Math.max(raw.confidence, 0), 1) : 0.5;
+    return {
+        verdict: {
+            classification: match.value === APP_BUG ? APP_BUG : 'test-issue',
+            confidence,
+            reasoning: typeof raw.reasoning === 'string' && raw.reasoning ? raw.reasoning : 'Model gave no reason',
+        },
+        rest: match.place
+            ? withoutCodeVerdict(content, start, end, match.place.kind)
+            : withoutVerdict(content, start, end),
+    };
 }
-/** Extract the first code block (or whole content) as a single test's code. */
-function extractCode(content) {
-    const codeMatch = content.match(/```(?:typescript|ts)?\n([\s\S]*?)```/);
-    return codeMatch ? codeMatch[1].trim() : content.trim();
+/** Where the verdict around `at` stands in the code: in a comment, or on a line of its own. Null for code. */
+function placeInCode(content, at) {
+    const lineStart = (i) => content.lastIndexOf('\n', i - 1) + 1;
+    const lineEnd = (i) => (content.indexOf('\n', i) + 1 || content.length + 1) - 1;
+    const opened = content.lastIndexOf('/*', at);
+    if (opened > content.lastIndexOf('*/', at) && !content.slice(lineStart(opened), opened).trim()) {
+        const closed = content.indexOf('*/', at);
+        return { kind: 'block comment', from: opened, until: closed === -1 ? lineEnd(at) : closed };
+    }
+    const isComment = (i) => /^[ \t]*\/\//.test(content.slice(i, i + 200));
+    let from = lineStart(at);
+    let until = lineEnd(at);
+    if (isComment(from)) {
+        while (from > 0 && at - from < VERDICT_MAX && isComment(lineStart(from - 1)))
+            from = lineStart(from - 1);
+        while (until < content.length && until - at < VERDICT_MAX && isComment(until + 1))
+            until = lineEnd(until + 1);
+        return { kind: 'lines', from, until };
+    }
+    const word = content.lastIndexOf('VERDICT', at);
+    for (from of word === -1 ? [from] : [from, lineStart(word)]) {
+        if (at - from > VERDICT_MAX)
+            continue;
+        if (/^(?:[\s>*#-]*VERDICT\W{0,10})?\{(?:[^{}]*|[^\n]*)$/.test(content.slice(from, at))) {
+            const oneLine = content.slice(at, until).includes('}');
+            return {
+                kind: 'lines',
+                from,
+                until: oneLine ? until : Math.min(content.length, at + VERDICT_MAX),
+            };
+        }
+    }
+    return null;
+}
+/** The JSON object around `at`. When it does not parse, its fields one by one. */
+function readVerdict(answer, at, place) {
+    // Same length, so that every position still fits.
+    const content = place
+        ? answer.replace(/\n[ \t]*(?:\/\/|\*(?!\/))/g, (m) => '\n'.padEnd(m.length))
+        : answer;
+    const from = Math.max(0, at - VERDICT_MAX, place?.from ?? content.lastIndexOf('```', at) + 1);
+    const until = Math.min(content.length, at + VERDICT_MAX, place?.until ?? content.length);
+    const braces = (brace, a, b) => [...content.slice(a, b).matchAll(brace === '{' ? /\{/g : /\}/g)].map((m) => a + m.index);
+    const closing = braces('}', at, until).slice(0, 10);
+    for (const start of braces('{', from, at).slice(-10).reverse()) {
+        for (const last of closing) {
+            try {
+                return {
+                    raw: JSON.parse(content.slice(start, last + 1)),
+                    start,
+                    end: last + 1,
+                };
+            }
+            catch {
+                // Not this pair.
+            }
+        }
+    }
+    const lineStart = content.lastIndexOf('\n', at) + 1;
+    const start = braces('{', from, at)
+        .filter((i) => /^\{\s*["']/.test(content.slice(i, i + 100)))
+        .pop() ?? lineStart;
+    const text = content.slice(start, until).split(/```|\n[ \t\r]*\n/)[0];
+    const confidence = text.match(/["']confidence["']\s*:\s*(\d+(?:\.\d+)?)/);
+    const reasoning = text.match(/["']reasoning["']\s*:\s*(["'])([\s\S]*?)\1\s*,?\s*(?:["'](?:classification|confidence)["']|\})/);
+    const ends = [confidence, reasoning].map((m) => (m ? start + m.index + m[0].length : at));
+    return {
+        raw: { confidence: confidence ? Number(confidence[1]) : undefined, reasoning: reasoning?.[2] },
+        start,
+        end: Math.max(...ends),
+    };
+}
+/** The code without the verdict in it, and with everything else. */
+function withoutCodeVerdict(content, start, end, kind) {
+    if (kind === 'lines') {
+        const nextLine = content.indexOf('\n', end);
+        return (content.slice(0, content.lastIndexOf('\n', start - 1) + 1) +
+            (nextLine === -1 ? '' : content.slice(nextLine + 1)));
+    }
+    const before = content.slice(0, start).replace(/VERDICT\W{0,10}$/i, '');
+    const after = content.slice(end);
+    const opening = before.match(/\/\*[\s*]{0,20}$/);
+    const closing = after.match(/^[\s*]{0,20}\*\/[ \t]*\n?/);
+    return opening && closing
+        ? before.slice(0, opening.index) + after.slice(closing[0].length)
+        : before + after;
+}
+/** Without the lines of the verdict, its heading and its fence, but with a code fence that begins behind it. */
+function withoutVerdict(content, start, end) {
+    const lineStart = content.lastIndexOf('\n', start - 1) + 1;
+    const nextLine = content.indexOf('\n', end);
+    const lineEnd = nextLine === -1 ? content.length : nextLine;
+    const codeFence = content.slice(end, lineEnd).search(/`{3,}\w/);
+    let before = content.slice(0, lineStart);
+    let after = codeFence === -1 ? content.slice(lineEnd) : content.slice(end + codeFence);
+    const near = Math.max(0, before.length - 200);
+    const own = before.slice(near).match(/(?:^|\n)[ \t>]*`{3,}\w*[ \t\r]*\n$/);
+    const closed = after.match(/^\s*`{3,}(?=\s|$)/);
+    // An odd number: that fence opens a block, it does not end the code before it.
+    if (own && closed && (before.match(/^[ \t>]*`{3,}/gm) ?? []).length % 2 === 1) {
+        before = before.slice(0, near + own.index);
+        after = after.slice(closed[0].length);
+    }
+    before = before.replace(/(?:^|\n)[^\n`]{0,80}\bverdict\b[^\n`]{0,80}\s{0,20}$/i, '');
+    return `${before}\n${after}`.trim();
+}
+const IMPORTS = /^[ \t]*import\b|\brequire\(/m;
+/** For a block of an answer: code of any kind, rather than prose, output or JSON. */
+const isCode = (block) => STARTS_AS_CODE.test(block.trim()) || IMPORTS.test(block) || looksLikeTest(block);
+const sameCode = (a, b) => a.replace(/\r/g, '').trim() === b.replace(/\r/g, '').trim();
+/** The names of the tests and groups: a statement that is a call with a string and more. */
+const testNames = (code) => [...code.matchAll(/^[ \t]*[\w.]+\(\s*(["'`])([^\n]+?)\1\s*,/gm)].map((match) => match[2]);
+/**
+ * The one spec a heal or migrate response carries, or null when it has none.
+ * Models put a snippet, a command, a config, a diff, another file or the
+ * version they were given next to it, so it is the first whole spec that
+ * shares a test name with that version and is not that version.
+ */
+function extractSpec(content, given = '') {
+    const blocks = fencedBlocks(content);
+    if (blocks.length === 0) {
+        const bare = content.trim();
+        return STARTS_AS_CODE.test(bare) && looksLikeTest(bare) && !/^[ \t>]*```/m.test(bare)
+            ? bare
+            : null;
+    }
+    const code = blocks
+        .map((block) => block.trim())
+        .filter((block) => !/\bdefineConfig\(/.test(block));
+    const whole = code.filter((block) => IMPORTS.test(block));
+    const names = testNames(given);
+    const isAboutGiven = (block) => names.length === 0 || testNames(block).some((name) => names.includes(name));
+    const specs = [
+        ...whole.filter((block) => CALLS_TEST.test(block)),
+        // Fixtures can have names of their own, and so can "test" itself.
+        ...whole.filter((block) => !CALLS_TEST.test(block) &&
+            (!block.includes('@playwright/test') || /\btest as \w/.test(block)) &&
+            isAboutGiven(block)),
+        // One test out of a file with imports is not the file.
+        ...(IMPORTS.test(given) ? [] : code.filter((block) => CALLS_TEST.test(block))),
+    ];
+    const others = specs.filter((spec) => !sameCode(spec, given));
+    // Next to the given version, a file about something else is an extra file.
+    return (others.find(isAboutGiven) ?? specs.find((spec) => sameCode(spec, given)) ?? others[0] ?? null);
+}
+/** Throws when the answer has no complete spec: callers keep what they had. */
+function readSpec({ content, truncated }, given) {
+    const spec = truncated ? null : extractSpec(content, given);
+    if (!spec)
+        throw new Error('the model returned no usable test code');
+    return spec;
+}
+/** For a suspected app bug the code is the original test, whatever the model sent with it. */
+function readHeal({ content, truncated }, original) {
+    const { verdict, rest } = parseHealVerdict(content);
+    const code = verdict.classification === 'app-bug-suspected'
+        ? original
+        : readSpec({ content: rest, truncated }, original);
+    return { verdict, code };
 }
 
 
@@ -38313,29 +38552,29 @@ class AnthropicClient {
         if (message.stop_reason === 'refusal') {
             throw new Error('Anthropic API declined the request (stop_reason: refusal).');
         }
-        return message.content
+        const content = message.content
             .filter((block) => block.type === 'text')
             .map((block) => block.text)
             .join('');
+        return { content, truncated: message.stop_reason === 'max_tokens' };
     }
     async generateTests(context, config) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Generating tests via Anthropic API (${model}) — code stays between your runner and Anthropic`);
-        const content = await this.complete(prompts_1.TEST_GENERATION_SYSTEM, (0, prompts_1.buildGeneratePrompt)(context, config.baseUrl), model);
+        const { content } = await this.complete(prompts_1.TEST_GENERATION_SYSTEM, (0, prompts_1.buildGeneratePrompt)(context, config.baseUrl), model);
         return (0, prompts_1.parseGenerateResponse)(content);
     }
     async bootstrapTests(journeys, pages, config, existingTests) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Bootstrapping suite via Anthropic API (${model}) — ${journeys.length} journeys, ${pages.length} pages`);
-        const content = await this.complete(prompts_1.BOOTSTRAP_SYSTEM, (0, prompts_1.buildBootstrapPrompt)(journeys, pages, config.baseUrl, existingTests), model);
+        const { content } = await this.complete(prompts_1.BOOTSTRAP_SYSTEM, (0, prompts_1.buildBootstrapPrompt)(journeys, pages, config.baseUrl, existingTests), model);
         return (0, prompts_1.parseTestsFromResponse)(content);
     }
     async healTest(request, config) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Self-healing via Anthropic API (${model}), attempt ${request.attempt}`);
-        const content = await this.complete(prompts_1.SELF_HEALING_SYSTEM, (0, prompts_1.buildHealPrompt)(request.test.code, request.error, request.attempt, request.context, request.pageSnapshot), model);
-        const { verdict, rest } = (0, prompts_1.parseHealVerdict)(content);
-        const code = verdict.classification === 'app-bug-suspected' ? request.test.code : (0, prompts_1.extractCode)(rest);
+        const answer = await this.complete(prompts_1.SELF_HEALING_SYSTEM, (0, prompts_1.buildHealPrompt)(request.test.code, request.error, request.attempt, request.context, request.pageSnapshot), model);
+        const { verdict, code } = (0, prompts_1.readHeal)(answer, request.test.code);
         return {
             filename: request.test.filename,
             code,
@@ -38352,8 +38591,8 @@ class AnthropicClient {
             '\n```\n\n## Static Conversion\n```typescript\n' +
             staticConversion +
             '\n```\n\nReturn the complete corrected Playwright test file.';
-        const content = await this.complete(prompts_1.MIGRATION_SYSTEM, prompt, model);
-        return (0, prompts_1.extractCode)(content);
+        const answer = await this.complete(prompts_1.MIGRATION_SYSTEM, prompt, model);
+        return (0, prompts_1.readSpec)(answer, staticConversion);
     }
 }
 exports.AnthropicClient = AnthropicClient;
@@ -38448,26 +38687,25 @@ class OpenAIClient {
         if (!content) {
             throw new Error('OpenAI API returned an empty response');
         }
-        return content;
+        return { content, truncated: data.choices?.[0]?.finish_reason === 'length' };
     }
     async generateTests(context, config) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Generating tests via OpenAI API (${model}) — code stays between your runner and OpenAI`);
-        const content = await this.complete(prompts_1.TEST_GENERATION_SYSTEM, (0, prompts_1.buildGeneratePrompt)(context, config.baseUrl), model);
+        const { content } = await this.complete(prompts_1.TEST_GENERATION_SYSTEM, (0, prompts_1.buildGeneratePrompt)(context, config.baseUrl), model);
         return (0, prompts_1.parseGenerateResponse)(content);
     }
     async bootstrapTests(journeys, pages, config, existingTests) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Bootstrapping suite via OpenAI API (${model}) — ${journeys.length} journeys, ${pages.length} pages`);
-        const content = await this.complete(prompts_1.BOOTSTRAP_SYSTEM, (0, prompts_1.buildBootstrapPrompt)(journeys, pages, config.baseUrl, existingTests), model);
+        const { content } = await this.complete(prompts_1.BOOTSTRAP_SYSTEM, (0, prompts_1.buildBootstrapPrompt)(journeys, pages, config.baseUrl, existingTests), model);
         return (0, prompts_1.parseTestsFromResponse)(content);
     }
     async healTest(request, config) {
         const model = config.llmModel || DEFAULT_MODEL;
         core.info(`Self-healing via OpenAI API (${model}), attempt ${request.attempt}`);
-        const content = await this.complete(prompts_1.SELF_HEALING_SYSTEM, (0, prompts_1.buildHealPrompt)(request.test.code, request.error, request.attempt, request.context, request.pageSnapshot), model);
-        const { verdict, rest } = (0, prompts_1.parseHealVerdict)(content);
-        const code = verdict.classification === 'app-bug-suspected' ? request.test.code : (0, prompts_1.extractCode)(rest);
+        const answer = await this.complete(prompts_1.SELF_HEALING_SYSTEM, (0, prompts_1.buildHealPrompt)(request.test.code, request.error, request.attempt, request.context, request.pageSnapshot), model);
+        const { verdict, code } = (0, prompts_1.readHeal)(answer, request.test.code);
         return {
             filename: request.test.filename,
             code,
@@ -38484,8 +38722,8 @@ class OpenAIClient {
             '\n```\n\n## Static Conversion\n```typescript\n' +
             staticConversion +
             '\n```\n\nReturn the complete corrected Playwright test file.';
-        const content = await this.complete(prompts_1.MIGRATION_SYSTEM, prompt, model);
-        return (0, prompts_1.extractCode)(content);
+        const answer = await this.complete(prompts_1.MIGRATION_SYSTEM, prompt, model);
+        return (0, prompts_1.readSpec)(answer, staticConversion);
     }
 }
 exports.OpenAIClient = OpenAIClient;
@@ -39895,13 +40133,15 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.NO_TESTS_FOUND = exports.BASE_URL_OVERRIDE_CONFIGS = exports.fileFilter = exports.specFilter = exports.removeBaseUrlOverride = exports.baseUrlOverrideSource = void 0;
+exports.NO_TESTS_FOUND = exports.SPEC_RESULTS_DIR = exports.BASE_URL_OVERRIDE_CONFIGS = exports.fileFilter = exports.specFilter = exports.removeBaseUrlOverride = exports.baseUrlOverrideSource = void 0;
 exports.ensurePlaywright = ensurePlaywright;
 exports.chromiumLaunches = chromiumLaunches;
 exports.detectDevServer = detectDevServer;
 exports.playwrightConfigSource = playwrightConfigSource;
 exports.ensureBaseUrlOverride = ensureBaseUrlOverride;
 exports.ensurePlaywrightConfig = ensurePlaywrightConfig;
+exports.collectsTraces = collectsTraces;
+exports.clearSpecResults = clearSpecResults;
 exports.runPlaywrightFile = runPlaywrightFile;
 exports.appDownResults = appDownResults;
 exports.runAuthSetup = runAuthSetup;
@@ -40142,17 +40382,38 @@ function ensurePlaywrightConfig(workDir, baseUrl, testDir, withAuthSetup = false
     return config;
 }
 /**
+ * The Playwright output of this run's specs, one folder per spec: Playwright
+ * empties its output folder on every start, and it starts once per spec, so in
+ * one shared folder only the last spec's traces were left to upload. Inside
+ * Playwright's default folder, which workflows keep as an artifact.
+ */
+exports.SPEC_RESULTS_DIR = path.join('test-results', 'greenci');
+/** Apart from the specs: a sign-in trace holds the password it typed. */
+const SIGN_IN_RESULTS_DIR = path.join('test-results', 'greenci-sign-in');
+/** Traces are uploaded only with both; without them the repo's own output folder stays in use. */
+function collectsTraces(config) {
+    return Boolean(config.apiKey && config.projectId);
+}
+/** Empty the folder, so no trace of an earlier run or of the checkout is uploaded as this run's. */
+function clearSpecResults(workDir) {
+    const dir = path.join(workDir, exports.SPEC_RESULTS_DIR);
+    (0, safe_paths_1.assertNoLinks)(workDir, dir);
+    fs.rmSync(dir, { recursive: true, force: true });
+}
+/**
  * One Playwright invocation for a single file, with the action's credentials
  * stripped from the child environment (test-env.ts). Both the suite run and the
  * sign-in pass go through here so the env invariant lives in one place.
  */
-async function runPlaywrightFile(filter, workDir, config, env = process.env) {
+async function runPlaywrightFile(filter, resultsDir, workDir, config, env = process.env) {
     let stdout = '';
     let stderr = '';
     const overrideConfig = ensureBaseUrlOverride(workDir, config);
     const args = ['playwright', 'test', filter, '--reporter=line'];
     if (overrideConfig)
         args.push(`--config=${overrideConfig}`);
+    if (collectsTraces(config))
+        args.push(`--output=${resultsDir}`);
     const exitCode = await exec.exec('npx', args, {
         cwd: workDir,
         // Model-authored code runs here — see test-env.ts. Never spread
@@ -40215,13 +40476,15 @@ exports.NO_TESTS_FOUND = /^\s*Error: No tests found/im;
 async function runAuthSetup(workDir, config, env = process.env) {
     const expected = (0, auth_scaffold_1.authSetupPath)(workDir, config.testDir);
     if (fs.existsSync(expected)) {
-        const run = await runPlaywrightFile((0, playwright_config_1.specFilter)(workDir, expected), workDir, config, env);
+        const filter = (0, playwright_config_1.specFilter)(workDir, expected);
+        const run = await runPlaywrightFile(filter, SIGN_IN_RESULTS_DIR, workDir, config, env);
         const notCollected = run.exitCode !== 0 && exports.NO_TESTS_FOUND.test(`${run.stdout}\n${run.stderr}`);
         if (!notCollected)
             return run;
         core.info(`🔐 This repo's Playwright config does not run ${config.testDir}/${auth_scaffold_1.AUTH_SETUP_FILENAME}; looking for ${auth_scaffold_1.AUTH_SETUP_FILENAME} elsewhere`);
     }
-    return runPlaywrightFile((0, playwright_config_1.fileFilter)(auth_scaffold_1.AUTH_SETUP_FILENAME), workDir, config, env);
+    const filter = (0, playwright_config_1.fileFilter)(auth_scaffold_1.AUTH_SETUP_FILENAME);
+    return runPlaywrightFile(filter, SIGN_IN_RESULTS_DIR, workDir, config, env);
 }
 /**
  * Sign in before the suite runs. Specs are executed one file at a time
@@ -40585,7 +40848,7 @@ function fitSnapshot(tree, budget) {
 async function runSpec(test, filePath, config, workDir) {
     const startTime = Date.now();
     try {
-        const { exitCode, stdout, stderr } = await runPlaywrightFile((0, playwright_config_1.specFilter)(workDir, filePath), workDir, config);
+        const { exitCode, stdout, stderr } = await runPlaywrightFile((0, playwright_config_1.specFilter)(workDir, filePath), path.join(exports.SPEC_RESULTS_DIR, path.relative(path.resolve(workDir, config.testDir), filePath)), workDir, config);
         const duration = Date.now() - startTime;
         const passed = exitCode === 0;
         if (passed) {
@@ -40777,7 +41040,48 @@ exports.uploadTraces = uploadTraces;
 const core = __importStar(__nccwpck_require__(7484));
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
+const crypto_1 = __nccwpck_require__(6982);
+const safe_paths_1 = __nccwpck_require__(3);
 const MAX_TRACE_SIZE = 50 * 1024 * 1024; // keep in sync with greenci-api /v1/traces
+/** Per run. The API counts requests over one minute, so a wait of that length frees all of them. */
+const MAX_WAITS = 3;
+const MAX_WAIT_SECONDS = 60;
+/** The names in a zip are listed at its end. */
+const ZIP_NAMES_MAX = 1024 * 1024;
+function zipNames(file) {
+    let fd;
+    try {
+        fd = fs.openSync(file, 'r');
+        const { size } = fs.fstatSync(fd);
+        const end = Buffer.alloc(Math.min(size, ZIP_NAMES_MAX));
+        fs.readSync(fd, end, 0, end.length, size - end.length);
+        return end.toString('latin1');
+    }
+    catch {
+        return '';
+    }
+    finally {
+        if (fd !== undefined)
+            fs.closeSync(fd);
+    }
+}
+/**
+ * False for a trace of another file, such as an auth.setup.ts that ran as a
+ * dependency of the spec: it holds the password that was typed. A trace names
+ * its source files by the SHA-1 of their paths. One without sources is judged
+ * by its folder, whose name Playwright shortens around a hash when it is long.
+ */
+function isOfItsSpec(trace, testResultsDir, specsDir) {
+    const parts = path.relative(testResultsDir, trace).split(path.sep);
+    const spec = path.join(specsDir, ...parts.slice(0, parts.findIndex((part) => safe_paths_1.ALLOWED_SUFFIX.test(part)) + 1));
+    const names = zipNames(trace);
+    const sha1 = (file) => (0, crypto_1.createHash)('sha1').update(file).digest('hex');
+    if (names.includes(sha1(spec)) || names.includes(sha1((0, safe_paths_1.realPathOrSelf)(spec))))
+        return true;
+    if (/src[/@][0-9a-f]{40}/.test(names))
+        return false;
+    return !parts.some((part) => /\.setup\.[cm]?[jt]sx?-|-[0-9a-f]{5}-/.test(part));
+}
 function findZipFiles(dir) {
     if (!fs.existsSync(dir))
         return [];
@@ -40791,10 +41095,20 @@ function findZipFiles(dir) {
     }
     return results;
 }
-async function uploadTraces(testResultsDir, apiUrl, apiKey, projectId, runId, 
+function secondsUntilReset(res) {
+    const seconds = Number(res.headers?.get('X-RateLimit-Reset')) - Math.floor(Date.now() / 1000);
+    return seconds > 0 ? Math.min(seconds, MAX_WAIT_SECONDS) : MAX_WAIT_SECONDS;
+}
+async function uploadTraces(
+/** One folder per spec, named like it (see SPEC_RESULTS_DIR). */
+testResultsDir, specsDir, apiUrl, apiKey, projectId, runId, 
 /** The run's page-snapshot setting; false adds the notice below. */
 sendPageSnapshot = true) {
-    const traceFiles = findZipFiles(testResultsDir);
+    const found = findZipFiles(testResultsDir);
+    const traceFiles = found.filter((file) => isOfItsSpec(file, testResultsDir, specsDir));
+    if (traceFiles.length < found.length) {
+        core.info(`🔐 ${found.length - traceFiles.length} trace file(s) of setup files stay here: they can hold a password`);
+    }
     if (traceFiles.length === 0) {
         core.info('📦 No trace files found to upload.');
         return;
@@ -40808,7 +41122,8 @@ sendPageSnapshot = true) {
             'and they contain DOM snapshots and screenshots of failing pages. Remove project-id to keep page content on the runner.');
     }
     core.info(`📦 Uploading ${traceFiles.length} trace file(s) to GreenCI dashboard...`);
-    for (const filePath of traceFiles) {
+    let waits = 0;
+    for (const [index, filePath] of traceFiles.entries()) {
         const testFilename = path.relative(testResultsDir, filePath);
         try {
             // The API rejects traces over 50MB — skip early instead of base64-encoding them
@@ -40818,7 +41133,7 @@ sendPageSnapshot = true) {
                 continue;
             }
             const fileBase64 = fs.readFileSync(filePath).toString('base64');
-            const res = await fetch(`${apiUrl}/v1/traces`, {
+            const request = {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -40830,7 +41145,19 @@ sendPageSnapshot = true) {
                     test_filename: testFilename,
                     file_base64: fileBase64,
                 }),
-            });
+            };
+            let res = await fetch(`${apiUrl}/v1/traces`, request);
+            while (res.status === 429 && waits < MAX_WAITS) {
+                waits++;
+                const seconds = secondsUntilReset(res);
+                core.info(`  ⏳ GreenCI takes no more uploads this minute; waiting ${seconds} seconds`);
+                await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+                res = await fetch(`${apiUrl}/v1/traces`, request);
+            }
+            if (res.status === 429) {
+                core.warning(`${traceFiles.length - index} trace file(s) were not uploaded: too many for one run`);
+                return;
+            }
             if (!res.ok) {
                 core.warning(`Trace upload failed for ${testFilename}: ${res.status} ${res.statusText}`);
             }

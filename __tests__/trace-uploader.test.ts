@@ -31,14 +31,28 @@ describe('uploadTraces', () => {
 
   it('should do nothing when directory does not exist', async () => {
     mockExistsSync.mockReturnValue(false);
-    await uploadTraces('/results', 'https://api.greenci.ai', 'mock-key', 'proj-1', 'run-1');
+    await uploadTraces(
+      '/results',
+      '/specs',
+      'https://api.greenci.ai',
+      'mock-key',
+      'proj-1',
+      'run-1'
+    );
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('should do nothing when no zip files found', async () => {
     mockExistsSync.mockReturnValue(true);
     mockReaddirSync.mockReturnValue([]);
-    await uploadTraces('/results', 'https://api.greenci.ai', 'mock-key', 'proj-1', 'run-1');
+    await uploadTraces(
+      '/results',
+      '/specs',
+      'https://api.greenci.ai',
+      'mock-key',
+      'proj-1',
+      'run-1'
+    );
     expect(global.fetch).not.toHaveBeenCalled();
     expect(core.info).toHaveBeenCalledWith(expect.stringContaining('No trace files'));
   });
@@ -49,7 +63,14 @@ describe('uploadTraces', () => {
     mockReadFileSync.mockReturnValue(Buffer.from('fake-zip-data'));
     (global.fetch as jest.Mock).mockResolvedValue({ ok: true });
 
-    await uploadTraces('/results', 'https://api.greenci.ai', 'mock-key', 'proj-1', 'run-1');
+    await uploadTraces(
+      '/results',
+      '/specs',
+      'https://api.greenci.ai',
+      'mock-key',
+      'proj-1',
+      'run-1'
+    );
 
     expect(global.fetch).toHaveBeenCalledWith(
       'https://api.greenci.ai/v1/traces',
@@ -65,7 +86,14 @@ describe('uploadTraces', () => {
     mockReaddirSync.mockReturnValue([{ name: 'trace.zip', isDirectory: () => false }]);
     mockStatSync.mockReturnValue({ size: 51 * 1024 * 1024 });
 
-    await uploadTraces('/results', 'https://api.greenci.ai', 'mock-key', 'proj-1', 'run-1');
+    await uploadTraces(
+      '/results',
+      '/specs',
+      'https://api.greenci.ai',
+      'mock-key',
+      'proj-1',
+      'run-1'
+    );
 
     expect(global.fetch).not.toHaveBeenCalled();
     expect(core.warning).toHaveBeenCalledWith(
@@ -83,7 +111,14 @@ describe('uploadTraces', () => {
       statusText: 'Server Error',
     });
 
-    await uploadTraces('/results', 'https://api.greenci.ai', 'mock-key', 'proj-1', 'run-1');
+    await uploadTraces(
+      '/results',
+      '/specs',
+      'https://api.greenci.ai',
+      'mock-key',
+      'proj-1',
+      'run-1'
+    );
     expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Trace upload failed'));
   });
 
@@ -93,7 +128,14 @@ describe('uploadTraces', () => {
     mockReadFileSync.mockReturnValue(Buffer.from('data'));
     (global.fetch as jest.Mock).mockRejectedValue(new Error('Network error'));
 
-    await uploadTraces('/results', 'https://api.greenci.ai', 'mock-key', 'proj-1', 'run-1');
+    await uploadTraces(
+      '/results',
+      '/specs',
+      'https://api.greenci.ai',
+      'mock-key',
+      'proj-1',
+      'run-1'
+    );
     expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('Trace upload error'));
   });
 
@@ -105,7 +147,15 @@ describe('uploadTraces', () => {
     mockReadFileSync.mockReturnValue(Buffer.from('fake-zip-data'));
     (global.fetch as jest.Mock).mockResolvedValue({ ok: true });
 
-    await uploadTraces('/results', 'https://api.greenci.ai', 'mock-key', 'proj-1', 'run-1', false);
+    await uploadTraces(
+      '/results',
+      '/specs',
+      'https://api.greenci.ai',
+      'mock-key',
+      'proj-1',
+      'run-1',
+      false
+    );
 
     expect(core.warning).toHaveBeenCalledWith(
       expect.stringContaining('1 Playwright trace archive(s) are still uploaded')
@@ -116,12 +166,28 @@ describe('uploadTraces', () => {
   it('does not warn on a run with no trace to send, or with page snapshots on', async () => {
     mockExistsSync.mockReturnValue(true);
     mockReaddirSync.mockReturnValue([]);
-    await uploadTraces('/results', 'https://api.greenci.ai', 'mock-key', 'proj-1', 'run-1', false);
+    await uploadTraces(
+      '/results',
+      '/specs',
+      'https://api.greenci.ai',
+      'mock-key',
+      'proj-1',
+      'run-1',
+      false
+    );
 
     mockReaddirSync.mockReturnValue([{ name: 'trace.zip', isDirectory: () => false }]);
     mockReadFileSync.mockReturnValue(Buffer.from('fake-zip-data'));
     (global.fetch as jest.Mock).mockResolvedValue({ ok: true });
-    await uploadTraces('/results', 'https://api.greenci.ai', 'mock-key', 'proj-1', 'run-1', true);
+    await uploadTraces(
+      '/results',
+      '/specs',
+      'https://api.greenci.ai',
+      'mock-key',
+      'proj-1',
+      'run-1',
+      true
+    );
 
     expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('still uploaded'));
   });

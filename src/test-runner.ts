@@ -5,6 +5,7 @@ import * as path from 'path';
 import { ActionConfig, GeneratedTest, TestResult } from './types';
 import {
   resolveTestPath,
+  assertNoLinks,
   assertStaysInRepo,
   isInsideRoot,
   prepareTestFile,
@@ -295,12 +296,35 @@ export function ensurePlaywrightConfig(
 }
 
 /**
+ * The Playwright output of this run's specs, one folder per spec: Playwright
+ * empties its output folder on every start, and it starts once per spec, so in
+ * one shared folder only the last spec's traces were left to upload. Inside
+ * Playwright's default folder, which workflows keep as an artifact.
+ */
+export const SPEC_RESULTS_DIR = path.join('test-results', 'greenci');
+/** Apart from the specs: a sign-in trace holds the password it typed. */
+const SIGN_IN_RESULTS_DIR = path.join('test-results', 'greenci-sign-in');
+
+/** Traces are uploaded only with both; without them the repo's own output folder stays in use. */
+export function collectsTraces(config: ActionConfig): boolean {
+  return Boolean(config.apiKey && config.projectId);
+}
+
+/** Empty the folder, so no trace of an earlier run or of the checkout is uploaded as this run's. */
+export function clearSpecResults(workDir: string): void {
+  const dir = path.join(workDir, SPEC_RESULTS_DIR);
+  assertNoLinks(workDir, dir);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+/**
  * One Playwright invocation for a single file, with the action's credentials
  * stripped from the child environment (test-env.ts). Both the suite run and the
  * sign-in pass go through here so the env invariant lives in one place.
  */
 export async function runPlaywrightFile(
   filter: string,
+  resultsDir: string,
   workDir: string,
   config: ActionConfig,
   env: NodeJS.ProcessEnv = process.env
@@ -310,6 +334,7 @@ export async function runPlaywrightFile(
   const overrideConfig = ensureBaseUrlOverride(workDir, config);
   const args = ['playwright', 'test', filter, '--reporter=line'];
   if (overrideConfig) args.push(`--config=${overrideConfig}`);
+  if (collectsTraces(config)) args.push(`--output=${resultsDir}`);
   const exitCode = await exec.exec('npx', args, {
     cwd: workDir,
     // Model-authored code runs here — see test-env.ts. Never spread
@@ -394,14 +419,16 @@ export async function runAuthSetup(
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const expected = authSetupPath(workDir, config.testDir);
   if (fs.existsSync(expected)) {
-    const run = await runPlaywrightFile(specFilter(workDir, expected), workDir, config, env);
+    const filter = specFilter(workDir, expected);
+    const run = await runPlaywrightFile(filter, SIGN_IN_RESULTS_DIR, workDir, config, env);
     const notCollected = run.exitCode !== 0 && NO_TESTS_FOUND.test(`${run.stdout}\n${run.stderr}`);
     if (!notCollected) return run;
     core.info(
       `🔐 This repo's Playwright config does not run ${config.testDir}/${AUTH_SETUP_FILENAME}; looking for ${AUTH_SETUP_FILENAME} elsewhere`
     );
   }
-  return runPlaywrightFile(fileFilter(AUTH_SETUP_FILENAME), workDir, config, env);
+  const filter = fileFilter(AUTH_SETUP_FILENAME);
+  return runPlaywrightFile(filter, SIGN_IN_RESULTS_DIR, workDir, config, env);
 }
 
 /**
@@ -853,6 +880,7 @@ async function runSpec(
   try {
     const { exitCode, stdout, stderr } = await runPlaywrightFile(
       specFilter(workDir, filePath),
+      path.join(SPEC_RESULTS_DIR, path.relative(path.resolve(workDir, config.testDir), filePath)),
       workDir,
       config
     );
