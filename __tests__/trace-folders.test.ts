@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { SPEC_RESULTS_DIR, specTraces, startSpecTraces } from '../src/spec-traces';
-import { ensureAuthSession, runTests } from '../src/test-runner';
+import { ensureAuthSession, runAuthSetup, runTests } from '../src/test-runner';
 import { uploadTraces } from '../src/trace-uploader';
 import type { ActionConfig } from '../src/types';
 
@@ -87,7 +87,13 @@ describe('traces of a run with several specs (GC-595)', () => {
     work = `${realWork}-link`;
     fs.symlinkSync(realWork, work);
     global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 201 });
-    for (const name of ['a.spec.ts', 'admin/a.spec.ts', 'login.setup.spec.ts']) put('e2e', name);
+    for (const name of [
+      'a.spec.ts',
+      'admin/a.spec.ts',
+      'login.setup.spec.ts',
+      'auth-setup.spec.ts',
+    ])
+      put('e2e', name);
     startSpecTraces(work, config);
   });
   afterEach(() => {
@@ -134,6 +140,49 @@ describe('traces of a run with several specs (GC-595)', () => {
     );
     await runTests([spec('a.spec.ts')], config, work);
     expect(specTraces()).toEqual([]);
+  });
+
+  it('never uploads a file that another spec depends on, in any order and under any name', async () => {
+    for (const order of [
+      ['a.spec.ts', 'auth-setup.spec.ts'],
+      ['auth-setup.spec.ts', 'a.spec.ts'],
+    ]) {
+      startSpecTraces(work, config);
+      for (const name of order) {
+        playwright(
+          { folder: 'own' },
+          ...(name === 'a.spec.ts'
+            ? [{ file: 'auth-setup.spec.ts', folder: 'sign-in', status: 'expected' as const }]
+            : [])
+        );
+        await runTests([spec(name)], config, work);
+      }
+      await upload();
+      expect(uploaded()).toEqual([path.join('a.spec.ts', 'own', 'trace.zip')]);
+      expect(fs.readdirSync(path.join(work, SPEC_RESULTS_DIR, 'a.spec.ts', 'sign-in'))).toEqual([]);
+      (global.fetch as jest.Mock).mockClear();
+    }
+    expect(core.info).toHaveBeenCalledWith(expect.stringContaining('1 trace file(s) of a setup'));
+    startSpecTraces(work, config);
+    playwright({});
+    await runTests([spec('auth-setup.spec.ts')], config, work);
+    expect(specTraces()).toHaveLength(1);
+  });
+
+  it('takes the numbered traces of an old Playwright', async () => {
+    playwright({ attached: 'trace-1.zip' });
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(specTraces()).toHaveLength(1);
+  });
+
+  it('says so when the folder of the sign-in was not removed', async () => {
+    (exec.exec as jest.Mock).mockImplementation(async () => {
+      fs.symlinkSync(os.tmpdir(), path.join(work, 'test-results', 'greenci-sign-in'));
+      return 1;
+    });
+    fs.mkdirSync(path.join(work, 'test-results'), { recursive: true });
+    await runAuthSetup(work, config);
+    expect(core.warning).toHaveBeenCalledWith(expect.stringContaining('can hold a password'));
   });
 
   it('never uploads a spec that is a setup file by its name', async () => {
@@ -203,10 +252,10 @@ describe('traces of a run with several specs (GC-595)', () => {
   });
 
   it('keeps a line break in a file name out of the log', async () => {
-    await upload([put(SPEC_RESULTS_DIR, 'a\n::error::b.spec.ts', 'trace.zip')]);
+    await upload([put(SPEC_RESULTS_DIR, 'a\r\n::error::b.spec.ts', 'trace.zip')]);
     const lines = (core.info as jest.Mock).mock.calls.map(([line]) => line);
-    expect(lines.join('')).toContain('a ::error::b.spec.ts');
-    expect(lines.filter((line) => line.includes('\n'))).toEqual([]);
+    expect(lines.join('')).toContain('a  ::error::b.spec.ts');
+    expect(lines.filter((line) => /[\r\n]/.test(line))).toEqual([]);
   });
 
   it.each([{ projectId: undefined }, { apiKey: '' }])(

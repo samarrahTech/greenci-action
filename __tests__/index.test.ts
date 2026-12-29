@@ -30,6 +30,7 @@ import { runMigration, buildMigrationReportBody, countByStatus } from '../src/mi
 import { runBootstrap } from '../src/bootstrap-runner';
 import { runConvertedSpecs } from '../src/migration-verifier';
 import { uploadTraces } from '../src/trace-uploader';
+import { specTraces, startSpecTraces } from '../src/spec-traces';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -74,6 +75,7 @@ describe('index (run)', () => {
   beforeEach(() => {
     work = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-index-'));
     process.env.GITHUB_WORKSPACE = work;
+    startSpecTraces(work, { ...mockConfig, projectId: undefined } as never);
     jest.clearAllMocks();
     (core.getInput as jest.Mock).mockImplementation((name: string) => {
       if (name === 'github-token') return 'mock-token';
@@ -206,6 +208,16 @@ describe('index (run)', () => {
     expect(core.warning).toHaveBeenCalledWith(
       'Traces are not uploaded: test-results is a symbolic link'
     );
+  });
+
+  it.each(['bootstrap', 'migrate'])('leaves the output folder alone in %s mode', async (mode) => {
+    (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, projectId: 'p1', mode });
+    const own = path.join(work, 'test-results', 'greenci', 'own.txt');
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, '');
+    await executeRun();
+    expect(fs.existsSync(own)).toBe(true);
+    expect(specTraces()).toBeNull();
   });
 
   it('should skip when no testable files', async () => {

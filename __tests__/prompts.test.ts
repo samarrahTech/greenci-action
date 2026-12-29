@@ -164,7 +164,9 @@ describe('parseHealVerdict', () => {
     ['a label and the JSON below it', `VERDICT:\n${JSON_LINE}`],
     ['another case', `Verdict: ${JSON_LINE}`],
     ['a line after the name of the file', `// a.spec.ts\nVERDICT: ${JSON_LINE}`],
-    ['a block comment', `/*\nVERDICT: ${PRETTY}\n*/`],
+    ['bold', `**VERDICT:** ${JSON_LINE}`],
+    ['a bold line', `**VERDICT: ${JSON_LINE}**`],
+    ['a list item', `* VERDICT: ${JSON_LINE}`],
   ])('reads a verdict above the code in one block, and cuts it off: %s', (_label, above) => {
     for (const answer of [fence(`${above}\n${TEST}`), `${above}\n${TEST}`]) {
       expect(parseHealVerdict(answer)).toEqual(APP_BUG);
@@ -172,21 +174,40 @@ describe('parseHealVerdict', () => {
     }
   });
 
-  it('cuts off a verdict whose reasoning goes over two lines, up to the first line of code', () => {
-    const above =
-      'VERDICT: {"classification":"test-issue","confidence":0.8,"reasoning":"The button\nmoved to the header"}';
-    expect(parseHealVerdict(`${above}\n${TEST}`)).toEqual({
-      classification: 'test-issue',
-      confidence: 0.8,
-      reasoning: 'The button\nmoved to the header',
-    });
-    expect(extractSpec(fence(`${above}\n\n// Login\n${TEST}`), GIVEN)).toBe(`// Login\n${TEST}`);
+  it.each([
+    "const {\n  test,\n} = require('@playwright/test');\ntest('a', run);",
+    `process.env.TZ = 'UTC';\n${TEST}`,
+    `require('dotenv').config();\n${TEST}`,
+    `let page: Page;\n${TEST}`,
+    `let page;\n${TEST}`,
+  ])('keeps every statement below the verdict: %j', (code) => {
+    const above = `VERDICT: ${JSON_LINE}`;
+    expect(extractSpec(fence(`${above}\n\n${code}`), GIVEN)).toBe(code);
+    expect(extractSpec(`${above}\n\n${code}`, GIVEN)).toBe(code);
+  });
+
+  it.each([
+    [
+      'its reasoning breaks the JSON',
+      'VERDICT: {"classification":"test-issue","reasoning":"The button\nmoved"}',
+    ],
+    ['it is not closed', 'VERDICT: {"classification":"test-issue"'],
+    ['there is prose behind it', `VERDICT: ${JSON_LINE} (sure)`],
+    ['there is prose below it', `VERDICT: ${JSON_LINE}\nHere is the file:`],
+    ['there is prose above it', `The button moved.\nVERDICT: ${JSON_LINE}`],
+    ['there are two', `VERDICT: ${JSON_LINE}\nVERDICT: ${JSON_LINE}`],
+    ['a statement stands above it', `foo();\nVERDICT: ${JSON_LINE}`],
+    ['a comment above it is closed', `/* a */\nfoo();\nVERDICT: ${JSON_LINE}`],
+  ])('refuses the code below a verdict when %s', (_label, above) => {
+    expect(extractSpec(fence(`${above}\n${TEST}`), GIVEN)).toBeNull();
+    expect(extractSpec(`${above}\n${TEST}`, GIVEN)).toBeNull();
   });
 
   it.each([
     ['a line comment', `// VERDICT: ${JSON_LINE}`],
     ['line comments', `// VERDICT: ${PRETTY.replaceAll('\n', '\n// ')}`],
     ['a block comment', `/* VERDICT: ${JSON_LINE} */`],
+    ['a block comment with the verdict on its own lines', `/*\nVERDICT: ${PRETTY}\n*/`],
     ['a block comment with stars', `/*\n * VERDICT: ${PRETTY.replaceAll('\n', '\n * ')}\n */`],
   ])('reads a verdict in a comment, and leaves the code alone: %s', (_label, comment) => {
     for (const code of [`${comment}\n${TEST}`, `${TEST}\n${comment}`]) {
@@ -198,6 +219,9 @@ describe('parseHealVerdict', () => {
   it('refuses the code when a verdict stands between or behind its statements', () => {
     expect(extractSpec(fence(`${TEST}\nVERDICT: ${JSON_LINE}`), GIVEN)).toBeNull();
     expect(extractSpec(`${TEST}\nVERDICT: ${JSON_LINE}`, GIVEN)).toBeNull();
+    expect(
+      extractSpec(fence(`VERDICT: ${JSON_LINE}\n${TEST}\nVERDICT: ${JSON_LINE}`), GIVEN)
+    ).toBeNull();
     expect(extractSpec(fence(`const a = 1;\nVERDICT: ${JSON_LINE}\n${TEST}`), GIVEN)).toBeNull();
     expect(
       extractSpec(`${fence(`${TEST}\nVERDICT: ${JSON_LINE}`)}\n${fence(TEST)}`, GIVEN)
@@ -210,6 +234,16 @@ describe('parseHealVerdict', () => {
       'Model did not return a verdict'
     );
     expect(extractSpec(fence(code), GIVEN)).toBe(code);
+  });
+
+  it('cuts off a verdict with braces in its reasoning, wherever that stands', () => {
+    const [classification, reasoning] = [
+      '"classification":"test-issue"',
+      '"reasoning":"GET /users/{id} is {}"',
+    ];
+    for (const json of [`{${reasoning},${classification}}`, `{${classification},${reasoning}}`]) {
+      expect(extractSpec(fence(`VERDICT: ${json}\n${TEST}`), GIVEN)).toBe(TEST);
+    }
   });
 
   it('finds the app-bug verdict when its reasoning quotes a test and another verdict stands before it', () => {
@@ -384,9 +418,17 @@ describe('extractSpec', () => {
     expect(extractSpec('````ts\n' + wide + '\n````')).toBe(wide);
   });
 
-  it('ends a block only at a fence without a tag', () => {
-    const spec = SPEC + '\n/*\n```js\n*/';
-    expect(extractSpec(fenced('ts', spec))).toBe(spec);
+  it('refuses a spec whose end was forgotten, or that has a fence with a tag in it', () => {
+    const forgotten = '```ts\n' + SPEC;
+    expect(extractSpec(`${forgotten}\n${fenced('bash', 'npm test')}`, GIVEN)).toBeNull();
+    expect(extractSpec(fenced('ts', SPEC + '\nconst md = `\n```js\na\n```\n`;'), GIVEN)).toBeNull();
+    expect(extractSpec(`\`\`\`ts\nawait page.click('a');\n${fenced('ts')}`, GIVEN)).toBe(SPEC);
+    expect(extractSpec(`${DIFF.replace(/\n```$/, '')}\n${fenced('ts')}`, GIVEN)).toBe(SPEC);
+    const other = SPEC.replace('signs in', 'signs out');
+    expect(
+      parseTestsFromResponse(`${forgotten}\n${fenced('ts', other)}`).map((t) => t.code)
+    ).toEqual([SPEC, other]);
+    expect(extractSpec('````ts\n' + SPEC + '\n/*\n```js\n*/\n````')).toBe(SPEC + '\n/*\n```js\n*/');
   });
 
   it('reads a fence whose tag names the file', () => {

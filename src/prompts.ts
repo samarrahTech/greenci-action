@@ -326,12 +326,18 @@ const GLUED_FENCE = /^(.*[;})])[ \t]*(`{3,})\s*$/;
  * The fenced blocks of a response, with any tag, LF or CRLF, except diffs.
  * Close to Markdown, so that backticks in the code stay: a block ends at a
  * fence with as many backticks and no tag. One that never ends is left out.
+ * A block also ends where the next one begins, but then it can be cut: either
+ * its end was forgotten, or that line belongs to the code.
  */
-function fencedBlocks(content: string): string[] {
-  const blocks: string[] = [];
+function fencedBlocks(content: string): { text: string; cut: boolean }[] {
+  const blocks: { text: string; cut: boolean }[] = [];
   let open: { ticks: number; diff: boolean; quoted: boolean; lines: string[] } | null = null;
   for (const line of content.split('\n')) {
     const fence = line.match(FENCE);
+    if (open && fence && fence[1].length >= open.ticks && /^\w/.test(fence[2])) {
+      if (!open.diff) blocks.push({ text: open.lines.join('\n'), cut: true });
+      open = null;
+    }
     if (!open) {
       const start = fence ?? line.match(LABELLED_FENCE);
       if (start)
@@ -345,26 +351,27 @@ function fencedBlocks(content: string): string[] {
     }
     const glued = line.match(GLUED_FENCE);
     const ends = fence
-      ? fence[1].length >= open.ticks && !/^\w/.test(fence[2])
+      ? fence[1].length >= open.ticks
       : glued !== null && glued[2].length >= open.ticks;
     if (glued && ends) open.lines.push(glued[1]);
     if (!ends) open.lines.push(open.quoted ? line.replace(/^\s*> ?/, '') : line);
     else {
-      if (!open.diff) blocks.push(open.lines.join('\n'));
+      if (!open.diff) blocks.push({ text: open.lines.join('\n'), cut: false });
       open = null;
     }
   }
   return blocks.flatMap((block) => {
-    if (!block.trim()) return [];
+    const { text } = block;
+    if (!text.trim()) return [];
     // A whole answer in a fence, or prose that ended in backticks. Its inner fence may have ended it.
-    const wrapper = /^[ \t>]*`{3,}\w/m.test(block) && !STARTS_AS_CODE.test(block.trim());
-    return wrapper ? fencedBlocks(`${block}\n\`\`\``) : [block];
+    const wrapper = /^[ \t>]*`{3,}\w/m.test(text) && !STARTS_AS_CODE.test(text.trim());
+    return wrapper ? fencedBlocks(`${text}\n\`\`\``) : [block];
   });
 }
 
 /** How a spec begins. */
 const STARTS_AS_CODE =
-  /^(?:import\b|export\b|(?:const|let|var)\s[^=\n]+=|(?:async function|function|class|interface|type|enum)\s+\w+\s*[({=<]|(?:test|it|describe)[.(]|\/[/*]|['"]use )/;
+  /^(?:import\b|export\b|(?:const|let|var)\s(?:[^=\n]+=|\s*[{[]|\s*\w+(?::[^\n;]+)?;)|require\(|process\.env\.|(?:async function|function|class|interface|type|enum)\s+\w+\s*[({=<]|(?:test|it|describe)[.(]|\/[/*]|['"]use )/;
 
 const FILENAME_HINT = /^[ \t]*\/\/[ \t]*filename:[ \t]*(.+?)[ \t]*\r?\n/i;
 
@@ -381,7 +388,7 @@ export function looksLikeTest(code: string): boolean {
 export function parseTestsFromResponse(content: string): GeneratedTest[] {
   const tests: GeneratedTest[] = [];
   for (const block of fencedBlocks(content)) {
-    let body = block;
+    let body = block.text;
     let hinted: string | undefined;
     const hint = body.match(FILENAME_HINT);
     if (hint) {
@@ -442,20 +449,42 @@ const IMPORTS = /^[ \t]*import\b|\brequire\(/m;
 const VERDICT =
   /VERDICT\W{0,20}["']classification["']\s*:\s*["']([^"'\n]*)["']|["']classification["']\s*:\s*["'](test-issue|app-bug-suspected)["']/;
 
+/** What can stand between the start of the code and the JSON of a verdict: comments and its label. */
+const VERDICT_HEAD = /^(?:\/\/[^\n]*\n\s*)*[^\w{]*(?:VERDICT\b[^\w{]*)?(?=\{)/i;
+const VERDICT_HEAD_MAX = 2_000;
+
 /**
- * The code without a verdict and other text above it. Null when the verdict
- * stands between statements: what belongs to it there would be a guess.
+ * The code without the verdict above it. Null when the verdict stands anywhere
+ * else, or when its end is not certain: what belongs to the code would be a guess.
  */
 function belowVerdict(code: string): string | null {
-  const at = code.search(VERDICT);
-  if (at === -1) return code;
-  const lines = code.split('\n');
-  const line = code.slice(0, at).split('\n').length - 1;
-  if (/^\s*(?:\/\/|\/?\*)/.test(lines[line])) return code;
-  const isStatement = (text: string) => STARTS_AS_CODE.test(text) && !/^\/[/*]/.test(text);
-  if (lines.slice(0, line).some(isStatement)) return null;
-  const start = lines.findIndex((text, i) => i > line && STARTS_AS_CODE.test(text));
-  return start === -1 ? '' : lines.slice(start).join('\n').trim();
+  const verdict = code.match(VERDICT);
+  if (!verdict) return code;
+  const before = code.slice(0, verdict.index);
+  const at = before.length + verdict[0].length;
+  const inComment =
+    /^[ \t]*\/\//.test(before.slice(before.lastIndexOf('\n') + 1)) ||
+    /^[ \t]*\/\*/.test((before.match(/^[ \t]*\/\*|\*\//gm) ?? []).pop() ?? '');
+  if (inComment) return code;
+
+  const start = code.slice(0, VERDICT_HEAD_MAX).match(VERDICT_HEAD)?.[0].length ?? at;
+  for (
+    let end = code.indexOf('}', at), tries = 0;
+    end !== -1 && tries < 10;
+    end = code.indexOf('}', end + 1), tries++
+  ) {
+    try {
+      JSON.parse(code.slice(start, end + 1));
+    } catch {
+      continue;
+    }
+    const rest = code
+      .slice(end + 1)
+      .replace(/^[^\w\n]*(?=\n|$)/, '')
+      .trim();
+    return STARTS_AS_CODE.test(rest) && !VERDICT.test(rest) ? rest : rest && null;
+  }
+  return null;
 }
 
 const TITLE =
@@ -479,9 +508,10 @@ export function extractSpec(content: string, given = ''): string | null {
   }
   const files = new Set<string>();
   for (const block of blocks) {
-    const code = belowVerdict(block.replace(/\r/g, '').trim());
-    if (code === null) return null;
-    if (isTestFile(code, given)) files.add(code);
+    const code = belowVerdict(block.text.replace(/\r/g, '').trim());
+    if (!isTestFile(code ?? block.text, given)) continue;
+    if (code === null || block.cut) return null;
+    files.add(code);
   }
   // The version the model was given can be quoted, next to a file that keepsTitle can check.
   if (files.size > 1 && titles(given).length > 0) files.delete(given.replace(/\r/g, '').trim());

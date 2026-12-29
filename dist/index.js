@@ -38147,12 +38147,19 @@ const GLUED_FENCE = /^(.*[;})])[ \t]*(`{3,})\s*$/;
  * The fenced blocks of a response, with any tag, LF or CRLF, except diffs.
  * Close to Markdown, so that backticks in the code stay: a block ends at a
  * fence with as many backticks and no tag. One that never ends is left out.
+ * A block also ends where the next one begins, but then it can be cut: either
+ * its end was forgotten, or that line belongs to the code.
  */
 function fencedBlocks(content) {
     const blocks = [];
     let open = null;
     for (const line of content.split('\n')) {
         const fence = line.match(FENCE);
+        if (open && fence && fence[1].length >= open.ticks && /^\w/.test(fence[2])) {
+            if (!open.diff)
+                blocks.push({ text: open.lines.join('\n'), cut: true });
+            open = null;
+        }
         if (!open) {
             const start = fence ?? line.match(LABELLED_FENCE);
             if (start)
@@ -38166,7 +38173,7 @@ function fencedBlocks(content) {
         }
         const glued = line.match(GLUED_FENCE);
         const ends = fence
-            ? fence[1].length >= open.ticks && !/^\w/.test(fence[2])
+            ? fence[1].length >= open.ticks
             : glued !== null && glued[2].length >= open.ticks;
         if (glued && ends)
             open.lines.push(glued[1]);
@@ -38174,20 +38181,21 @@ function fencedBlocks(content) {
             open.lines.push(open.quoted ? line.replace(/^\s*> ?/, '') : line);
         else {
             if (!open.diff)
-                blocks.push(open.lines.join('\n'));
+                blocks.push({ text: open.lines.join('\n'), cut: false });
             open = null;
         }
     }
     return blocks.flatMap((block) => {
-        if (!block.trim())
+        const { text } = block;
+        if (!text.trim())
             return [];
         // A whole answer in a fence, or prose that ended in backticks. Its inner fence may have ended it.
-        const wrapper = /^[ \t>]*`{3,}\w/m.test(block) && !STARTS_AS_CODE.test(block.trim());
-        return wrapper ? fencedBlocks(`${block}\n\`\`\``) : [block];
+        const wrapper = /^[ \t>]*`{3,}\w/m.test(text) && !STARTS_AS_CODE.test(text.trim());
+        return wrapper ? fencedBlocks(`${text}\n\`\`\``) : [block];
     });
 }
 /** How a spec begins. */
-const STARTS_AS_CODE = /^(?:import\b|export\b|(?:const|let|var)\s[^=\n]+=|(?:async function|function|class|interface|type|enum)\s+\w+\s*[({=<]|(?:test|it|describe)[.(]|\/[/*]|['"]use )/;
+const STARTS_AS_CODE = /^(?:import\b|export\b|(?:const|let|var)\s(?:[^=\n]+=|\s*[{[]|\s*\w+(?::[^\n;]+)?;)|require\(|process\.env\.|(?:async function|function|class|interface|type|enum)\s+\w+\s*[({=<]|(?:test|it|describe)[.(]|\/[/*]|['"]use )/;
 const FILENAME_HINT = /^[ \t]*\/\/[ \t]*filename:[ \t]*(.+?)[ \t]*\r?\n/i;
 const CALLS_TEST = /(?<![.\w])(?:test|it|describe)\s*(?:\.\w+\s*)*\(/;
 /** Code rather than prose. Deliberately shallow; see greenci-api looksLikeTest. */
@@ -38202,7 +38210,7 @@ function looksLikeTest(code) {
 function parseTestsFromResponse(content) {
     const tests = [];
     for (const block of fencedBlocks(content)) {
-        let body = block;
+        let body = block.text;
         let hinted;
         const hint = body.match(FILENAME_HINT);
         if (hint) {
@@ -38261,23 +38269,38 @@ function extractDescription(code) {
 const IMPORTS = /^[ \t]*import\b|\brequire\(/m;
 /** The verdict of a heal answer, by its label or its value: the two values belong to the heal prompt, not to an app. */
 const VERDICT = /VERDICT\W{0,20}["']classification["']\s*:\s*["']([^"'\n]*)["']|["']classification["']\s*:\s*["'](test-issue|app-bug-suspected)["']/;
+/** What can stand between the start of the code and the JSON of a verdict: comments and its label. */
+const VERDICT_HEAD = /^(?:\/\/[^\n]*\n\s*)*[^\w{]*(?:VERDICT\b[^\w{]*)?(?=\{)/i;
+const VERDICT_HEAD_MAX = 2000;
 /**
- * The code without a verdict and other text above it. Null when the verdict
- * stands between statements: what belongs to it there would be a guess.
+ * The code without the verdict above it. Null when the verdict stands anywhere
+ * else, or when its end is not certain: what belongs to the code would be a guess.
  */
 function belowVerdict(code) {
-    const at = code.search(VERDICT);
-    if (at === -1)
+    const verdict = code.match(VERDICT);
+    if (!verdict)
         return code;
-    const lines = code.split('\n');
-    const line = code.slice(0, at).split('\n').length - 1;
-    if (/^\s*(?:\/\/|\/?\*)/.test(lines[line]))
+    const before = code.slice(0, verdict.index);
+    const at = before.length + verdict[0].length;
+    const inComment = /^[ \t]*\/\//.test(before.slice(before.lastIndexOf('\n') + 1)) ||
+        /^[ \t]*\/\*/.test((before.match(/^[ \t]*\/\*|\*\//gm) ?? []).pop() ?? '');
+    if (inComment)
         return code;
-    const isStatement = (text) => STARTS_AS_CODE.test(text) && !/^\/[/*]/.test(text);
-    if (lines.slice(0, line).some(isStatement))
-        return null;
-    const start = lines.findIndex((text, i) => i > line && STARTS_AS_CODE.test(text));
-    return start === -1 ? '' : lines.slice(start).join('\n').trim();
+    const start = code.slice(0, VERDICT_HEAD_MAX).match(VERDICT_HEAD)?.[0].length ?? at;
+    for (let end = code.indexOf('}', at), tries = 0; end !== -1 && tries < 10; end = code.indexOf('}', end + 1), tries++) {
+        try {
+            JSON.parse(code.slice(start, end + 1));
+        }
+        catch {
+            continue;
+        }
+        const rest = code
+            .slice(end + 1)
+            .replace(/^[^\w\n]*(?=\n|$)/, '')
+            .trim();
+        return STARTS_AS_CODE.test(rest) && !VERDICT.test(rest) ? rest : rest && null;
+    }
+    return null;
 }
 const TITLE = /(?<![.\w])(?:test|it|describe)(?:\.(?:describe|only|skip|fixme|fail|serial|parallel))*\(\s*(["'`])((?:\\.|(?!\1)[^\\\n])+)\1/g;
 const titles = (code) => [...code.matchAll(TITLE)].map((match) => match[2].replace(/\\/g, ''));
@@ -38296,11 +38319,12 @@ function extractSpec(content, given = '') {
     }
     const files = new Set();
     for (const block of blocks) {
-        const code = belowVerdict(block.replace(/\r/g, '').trim());
-        if (code === null)
+        const code = belowVerdict(block.text.replace(/\r/g, '').trim());
+        if (!isTestFile(code ?? block.text, given))
+            continue;
+        if (code === null || block.cut)
             return null;
-        if (isTestFile(code, given))
-            files.add(code);
+        files.add(code);
     }
     // The version the model was given can be quoted, next to a file that keepsTitle can check.
     if (files.size > 1 && titles(given).length > 0)
@@ -39654,6 +39678,8 @@ exports.SPEC_RESULTS_DIR = path.join('test-results', 'greenci');
 const SIGN_IN_RESULTS_DIR = path.join('test-results', 'greenci-sign-in');
 /** The traces to upload, by spec. Null while the traces of this run are not uploaded. */
 let collected = null;
+/** Files that ran because a spec depends on them, such as a sign-in under any name. */
+let dependencies = new Set();
 /**
  * Collect the traces of the specs that run from here on. Only with an API key
  * and a project, which an upload needs: without them, and when the folder
@@ -39661,6 +39687,7 @@ let collected = null;
  */
 function startSpecTraces(workDir, config) {
     collected = null;
+    dependencies = new Set();
     if (!config.apiKey || !config.projectId)
         return;
     try {
@@ -39674,7 +39701,18 @@ function startSpecTraces(workDir, config) {
 }
 /** The trace files of the failing and flaky tests, or null when they are not to be uploaded. */
 function specTraces() {
-    return collected && [...collected.values()].flat();
+    if (!collected)
+        return null;
+    return [...collected].flatMap(([spec, traces]) => {
+        if (traces.length === 0 || !isSetup(spec))
+            return traces;
+        core.info(`🔐 ${traces.length} trace file(s) of a setup file stay on the runner: they can hold a password`);
+        return [];
+    });
+}
+/** Its trace holds the password that was typed. */
+function isSetup(spec) {
+    return /\.setup\./.test(path.basename(spec)) || dependencies.has((0, safe_paths_1.realPathOrSelf)(spec));
 }
 function emptyFolder(workDir, folder) {
     const dir = path.join(workDir, folder);
@@ -39713,40 +39751,52 @@ function traceSpec(workDir, config, spec) {
         env: { PLAYWRIGHT_JSON_OUTPUT_FILE: report, PLAYWRIGHT_JSON_OUTPUT_NAME: report },
         done: () => {
             traces.set(spec, tracesInReport(report, spec, path.join(workDir, folder)));
-            fs.rmSync(reportDir, { recursive: true, force: true });
+            try {
+                fs.rmSync(reportDir, { recursive: true, force: true });
+            }
+            catch (err) {
+                core.warning(`${reportDir} was not removed: ${err instanceof Error ? err.message : err}`);
+            }
         },
     };
 }
 /**
  * The traces Playwright reports for the failing and flaky tests of the spec.
- * Its run can include other files, such as an auth.setup.ts that the spec
- * depends on: their traces hold the password that was typed.
+ * Its run can include files that the spec depends on: their traces are deleted,
+ * because workflows keep this folder as an artifact.
  */
 function tracesInReport(report, spec, resultsDir) {
-    if (/\.setup\./.test(path.basename(spec)))
-        return [];
     const real = (0, safe_paths_1.realPathOrSelf)(spec);
     const root = (0, safe_paths_1.realPathOrSelf)(resultsDir);
-    const tracesOf = (suite) => [
+    const tracesOf = (suite, all) => [
         ...(suite.specs ?? [])
             .flatMap((entry) => entry.tests ?? [])
-            .filter((test) => test.status === 'unexpected' || test.status === 'flaky')
+            .filter((test) => all || test.status === 'unexpected' || test.status === 'flaky')
             .flatMap((test) => test.results ?? [])
             .flatMap((result) => result.attachments ?? [])
             .filter((file) => file.name === 'trace' && typeof file.path === 'string')
             .map((file) => file.path)
-            // A test can attach any file under any name.
-            .filter((file) => path.basename(file) === 'trace.zip')
+            // A test can attach any file under any name. Playwright before 1.32 numbers a second trace.
+            .filter((file) => /^trace(-\d+)?\.zip$/.test(path.basename(file)))
             .filter((file) => (0, safe_paths_1.isInsideRoot)(root, file))
             // Playwright can know the workspace by another path.
             .map((file) => path.join(resultsDir, path.relative(root, (0, safe_paths_1.realPathOrSelf)(file)))),
-        ...(suite.suites ?? []).flatMap(tracesOf),
+        ...(suite.suites ?? []).flatMap((inner) => tracesOf(inner, all)),
     ];
     try {
         const { config, suites } = JSON.parse(fs.readFileSync(report, 'utf-8'));
-        return suites
-            .filter((suite) => (0, safe_paths_1.realPathOrSelf)(path.resolve(config.rootDir, suite.file ?? '')) === real)
-            .flatMap(tracesOf);
+        const own = [];
+        for (const suite of suites) {
+            const file = (0, safe_paths_1.realPathOrSelf)(path.resolve(config.rootDir, suite.file ?? ''));
+            if (file === real) {
+                own.push(...tracesOf(suite, false));
+                continue;
+            }
+            dependencies.add(file);
+            for (const trace of tracesOf(suite, true))
+                fs.rmSync(trace, { force: true });
+        }
+        return own;
     }
     catch {
         core.info('📦 No readable Playwright report for this file, so no trace of it is uploaded');

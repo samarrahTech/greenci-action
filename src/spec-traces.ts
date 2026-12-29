@@ -26,6 +26,8 @@ export interface TracedRun {
 
 /** The traces to upload, by spec. Null while the traces of this run are not uploaded. */
 let collected: Map<string, string[]> | null = null;
+/** Files that ran because a spec depends on them, such as a sign-in under any name. */
+let dependencies = new Set<string>();
 
 /**
  * Collect the traces of the specs that run from here on. Only with an API key
@@ -34,6 +36,7 @@ let collected: Map<string, string[]> | null = null;
  */
 export function startSpecTraces(workDir: string, config: ActionConfig): void {
   collected = null;
+  dependencies = new Set();
   if (!config.apiKey || !config.projectId) return;
   try {
     // No trace of an earlier run or of the checkout may pass for one of this run.
@@ -46,7 +49,19 @@ export function startSpecTraces(workDir: string, config: ActionConfig): void {
 
 /** The trace files of the failing and flaky tests, or null when they are not to be uploaded. */
 export function specTraces(): string[] | null {
-  return collected && [...collected.values()].flat();
+  if (!collected) return null;
+  return [...collected].flatMap(([spec, traces]) => {
+    if (traces.length === 0 || !isSetup(spec)) return traces;
+    core.info(
+      `🔐 ${traces.length} trace file(s) of a setup file stay on the runner: they can hold a password`
+    );
+    return [];
+  });
+}
+
+/** Its trace holds the password that was typed. */
+function isSetup(spec: string): boolean {
+  return /\.setup\./.test(path.basename(spec)) || dependencies.has(realPathOrSelf(spec));
 }
 
 function emptyFolder(workDir: string, folder: string): void {
@@ -94,7 +109,11 @@ export function traceSpec(
     env: { PLAYWRIGHT_JSON_OUTPUT_FILE: report, PLAYWRIGHT_JSON_OUTPUT_NAME: report },
     done: () => {
       traces.set(spec, tracesInReport(report, spec, path.join(workDir, folder)));
-      fs.rmSync(reportDir, { recursive: true, force: true });
+      try {
+        fs.rmSync(reportDir, { recursive: true, force: true });
+      } catch (err) {
+        core.warning(`${reportDir} was not removed: ${err instanceof Error ? err.message : err}`);
+      }
     },
   };
 }
@@ -112,36 +131,43 @@ interface ReportSuite {
 
 /**
  * The traces Playwright reports for the failing and flaky tests of the spec.
- * Its run can include other files, such as an auth.setup.ts that the spec
- * depends on: their traces hold the password that was typed.
+ * Its run can include files that the spec depends on: their traces are deleted,
+ * because workflows keep this folder as an artifact.
  */
 function tracesInReport(report: string, spec: string, resultsDir: string): string[] {
-  if (/\.setup\./.test(path.basename(spec))) return [];
   const real = realPathOrSelf(spec);
   const root = realPathOrSelf(resultsDir);
-  const tracesOf = (suite: ReportSuite): string[] => [
+  const tracesOf = (suite: ReportSuite, all: boolean): string[] => [
     ...(suite.specs ?? [])
       .flatMap((entry) => entry.tests ?? [])
-      .filter((test) => test.status === 'unexpected' || test.status === 'flaky')
+      .filter((test) => all || test.status === 'unexpected' || test.status === 'flaky')
       .flatMap((test) => test.results ?? [])
       .flatMap((result) => result.attachments ?? [])
       .filter((file) => file.name === 'trace' && typeof file.path === 'string')
       .map((file) => file.path as string)
-      // A test can attach any file under any name.
-      .filter((file) => path.basename(file) === 'trace.zip')
+      // A test can attach any file under any name. Playwright before 1.32 numbers a second trace.
+      .filter((file) => /^trace(-\d+)?\.zip$/.test(path.basename(file)))
       .filter((file) => isInsideRoot(root, file))
       // Playwright can know the workspace by another path.
       .map((file) => path.join(resultsDir, path.relative(root, realPathOrSelf(file)))),
-    ...(suite.suites ?? []).flatMap(tracesOf),
+    ...(suite.suites ?? []).flatMap((inner) => tracesOf(inner, all)),
   ];
   try {
     const { config, suites } = JSON.parse(fs.readFileSync(report, 'utf-8')) as {
       config: { rootDir: string };
       suites: ReportSuite[];
     };
-    return suites
-      .filter((suite) => realPathOrSelf(path.resolve(config.rootDir, suite.file ?? '')) === real)
-      .flatMap(tracesOf);
+    const own: string[] = [];
+    for (const suite of suites) {
+      const file = realPathOrSelf(path.resolve(config.rootDir, suite.file ?? ''));
+      if (file === real) {
+        own.push(...tracesOf(suite, false));
+        continue;
+      }
+      dependencies.add(file);
+      for (const trace of tracesOf(suite, true)) fs.rmSync(trace, { force: true });
+    }
+    return own;
   } catch {
     core.info('📦 No readable Playwright report for this file, so no trace of it is uploaded');
     return [];
