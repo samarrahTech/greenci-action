@@ -35943,7 +35943,7 @@ async function run() {
         }
         const workDir = process.env.GITHUB_WORKSPACE || process.cwd();
         const state = {};
-        (0, spec_traces_1.startSpecTraces)(workDir, config);
+        (0, spec_traces_1.startSpecTraces)(config);
         let report;
         if (testableFiles.length === 0) {
             core.info('No testable files changed. Skipping test generation; running the committed suite.');
@@ -36019,10 +36019,10 @@ async function run() {
         if (config.apiKey && !ranNothing) {
             await (0, results_uploader_1.uploadResults)(config.greenCIApiUrl, config.apiKey, prContext, report);
         }
-        const traceFiles = (0, spec_traces_1.specTraces)();
-        if (config.apiKey && config.projectId && traceFiles) {
+        const traces = (0, spec_traces_1.specTraces)();
+        if (config.apiKey && config.projectId && traces) {
             const runIdStr = process.env.GITHUB_RUN_ID || 'unknown';
-            await (0, trace_uploader_1.uploadTraces)(path.join(workDir, spec_traces_1.SPEC_RESULTS_DIR), traceFiles, config.greenCIApiUrl, config.apiKey, config.projectId, runIdStr, config.sendPageSnapshot);
+            await (0, trace_uploader_1.uploadTraces)(traces.dir, traces.files, config.greenCIApiUrl, config.apiKey, config.projectId, runIdStr, config.sendPageSnapshot);
         }
         // 8. Set outputs
         core.setOutput('tests-generated', String(report.testsGenerated));
@@ -36043,6 +36043,7 @@ async function run() {
         }
     }
     finally {
+        (0, spec_traces_1.removeSpecResults)();
         (0, test_runner_1.removeBaseUrlOverride)(process.env.GITHUB_WORKSPACE || process.cwd());
     }
 }
@@ -39657,9 +39658,9 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.SPEC_RESULTS_DIR = void 0;
 exports.startSpecTraces = startSpecTraces;
 exports.specTraces = specTraces;
+exports.removeSpecResults = removeSpecResults;
 exports.traceSignIn = traceSignIn;
 exports.traceSpec = traceSpec;
 const core = __importStar(__nccwpck_require__(7484));
@@ -39667,173 +39668,113 @@ const fs = __importStar(__nccwpck_require__(9896));
 const os = __importStar(__nccwpck_require__(857));
 const path = __importStar(__nccwpck_require__(6928));
 const safe_paths_1 = __nccwpck_require__(3);
-/**
- * The Playwright output of this run's specs, one folder per spec: Playwright
- * empties its output folder on every start, and it starts once per spec, so in
- * one shared folder only the last spec's traces were left to upload. Inside
- * Playwright's default folder, which workflows keep as an artifact.
- */
-exports.SPEC_RESULTS_DIR = path.join('test-results', 'greenci');
-/** The traces to upload, by the real path of the spec. Null while the traces of this run are not uploaded. */
-let collected = null;
-/** Files that ran because a spec depends on them, such as a sign-in under any name. */
-let dependencies = new Set();
+/** Null while the traces of this run are not uploaded. */
+let collection = null;
 /**
  * Collect the traces of the specs that run from here on. Only with an API key
- * and a project, which an upload needs: without them, and when the folder
- * cannot be emptied safely, the repo's own output folder stays in use.
+ * and a project, which an upload needs: without them the repo's own output
+ * folder stays in use.
  */
-function startSpecTraces(workDir, config) {
-    collected = null;
-    dependencies = new Set();
+function startSpecTraces(config) {
+    removeSpecResults();
     if (!config.apiKey || !config.projectId)
         return;
     try {
-        // No trace of an earlier run or of the checkout may pass for one of this run.
-        emptyFolder(workDir, exports.SPEC_RESULTS_DIR);
-        collected = new Map();
+        const parent = (0, safe_paths_1.realPathOrSelf)(process.env.RUNNER_TEMP || os.tmpdir());
+        const dir = fs.mkdtempSync(path.join(parent, 'greenci-playwright-'));
+        collection = { dir, traces: new Map(), dependencies: new Set() };
     }
     catch (err) {
         core.warning(`Traces are not uploaded: ${err instanceof Error ? err.message : String(err)}`);
     }
 }
-/** The trace files of the failing and flaky tests, or null when they are not to be uploaded. */
-function specTraces() {
-    return collected && [...collected.values()].flatMap(({ traces }) => traces);
-}
-function emptyFolder(workDir, folder) {
-    const dir = path.join(workDir, folder);
-    (0, safe_paths_1.assertNoLinks)(workDir, dir);
-    fs.rmSync(dir, { recursive: true, force: true });
-}
 /**
- * Playwright writes outside the workspace, and only what may stay is copied
- * into test-results. What a sign-in typed is in its trace, and as text in
- * Playwright's error-context.md. Removing that from the workspace afterwards
- * is too late for a cancelled job, and too early for a worker that still
- * writes when Playwright has ended, as after a globalTimeout.
+ * The trace files of the failing and flaky tests, and the folder their names
+ * start from; null when they are not to be uploaded. Never those of a sign-in.
  */
-function outsideFolder() {
-    const dir = fs.mkdtempSync(path.join((0, safe_paths_1.realPathOrSelf)(process.env.RUNNER_TEMP || os.tmpdir()), 'greenci-playwright-'));
-    return {
-        dir,
-        output: path.join(dir, 'output'),
-        remove: () => {
-            try {
-                fs.rmSync(dir, { recursive: true, force: true });
-            }
-            catch (err) {
-                core.warning(`${dir} was not removed: ${err instanceof Error ? err.message : err}`);
-            }
-        },
-    };
+function specTraces() {
+    if (!collection)
+        return null;
+    const { dir, traces, dependencies } = collection;
+    const files = [...traces]
+        .filter(([file]) => !/\.setup\./.test(path.basename(file)) && !dependencies.has(file))
+        .flatMap(([, found]) => found);
+    return { dir: path.join(dir, 'specs'), files };
 }
-/** For a run of the sign-in, whose output is not kept. Undefined while traces are not collected. */
+/** Call it when the traces are uploaded. */
+function removeSpecResults() {
+    const dir = collection?.dir;
+    collection = null;
+    if (!dir)
+        return;
+    try {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+    catch (err) {
+        core.warning(`${dir} was not removed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+}
+/** For a run of the sign-in, whose traces are not wanted. Undefined while traces are not collected. */
 function traceSignIn() {
-    if (!collected)
+    if (!collection)
         return undefined;
-    const { output, remove } = outsideFolder();
-    return { args: [`--output=${output}`], env: {}, done: remove };
+    const output = path.join(collection.dir, 'sign-in');
+    return { output, args: [`--output=${output}`], env: {}, done: () => { } };
 }
 /** For a run of one spec. A second run of the same spec replaces the traces of the first. */
 function traceSpec(workDir, config, spec) {
-    const runs = collected;
-    if (!runs)
+    if (!collection)
         return undefined;
-    const folder = path.join(exports.SPEC_RESULTS_DIR, path.relative(path.resolve(workDir, config.testDir), spec));
-    const { dir, output, remove } = outsideFolder();
+    const { dir, traces, dependencies } = collection;
+    const name = path.relative(path.resolve(workDir, config.testDir), spec);
+    const output = path.join(dir, 'specs', name);
     const report = path.join(dir, 'report.json');
     return {
+        output,
         reporter: 'line,json',
         args: [`--output=${output}`],
         env: { PLAYWRIGHT_JSON_OUTPUT_FILE: report, PLAYWRIGHT_JSON_OUTPUT_NAME: report },
         done: () => {
-            const real = (0, safe_paths_1.realPathOrSelf)(spec);
-            const own = ownResults(report, real, output);
-            const run = { folder, traces: [] };
-            runs.set(real, run);
-            for (const [file, { folder: kept }] of runs)
-                if (isSignIn(file)) {
-                    runs.set(file, { folder: kept, traces: [] });
-                    removeResults(workDir, kept);
-                }
-            if (isSignIn(real)) {
-                core.info('🔐 The Playwright output of a sign-in file is not kept: it can hold a password');
-            }
-            else if (removeResults(workDir, folder)) {
-                run.traces = keepResults(own, output, path.join(workDir, folder));
-            }
-            remove();
+            const file = (0, safe_paths_1.realPathOrSelf)(spec);
+            const result = readReport(report, file, output);
+            traces.set(file, result.traces);
+            for (const other of result.dependencies)
+                dependencies.add(other);
+            // The next run must not be read from this report.
+            fs.rmSync(report, { force: true });
         },
-        shown: (text) => text
-            .replaceAll(path.relative((0, safe_paths_1.realPathOrSelf)(workDir), output), folder)
-            .replaceAll(output, path.join(workDir, folder)),
     };
 }
-/** Copies the results, and returns where the traces are now. */
-function keepResults(own, output, target) {
-    try {
-        for (const entry of own.entries)
-            fs.cpSync(path.join(output, entry), path.join(target, entry), { recursive: true });
-    }
-    catch (err) {
-        core.warning(`Playwright's output was not kept: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    // With preserveOutput: 'never' Playwright has deleted them.
-    return own.traces.map((trace) => path.join(target, trace)).filter((file) => fs.existsSync(file));
-}
-function isSignIn(file) {
-    return /\.setup\./.test(path.basename(file)) || dependencies.has(file);
-}
-function removeResults(workDir, folder) {
-    try {
-        emptyFolder(workDir, folder);
-        return true;
-    }
-    catch (err) {
-        core.warning(`${folder} was not removed: ${err instanceof Error ? err.message : String(err)}`);
-        return false;
-    }
-}
 /**
- * What Playwright wrote for the tests of the spec: the entries of its output
- * folder, and the traces of the failing and flaky tests in it. A run can
- * include files that the spec depends on, such as a sign-in. Then only the
- * folders of the spec's own tests count, and none when the report cannot tell
- * which those are.
+ * The traces Playwright reports for the failing and flaky tests of the spec,
+ * and the other files in its run, which the spec depends on.
  */
-function ownResults(report, spec, output) {
-    const filesOf = (suite, onlyFailed) => [
+function readReport(report, spec, output) {
+    const tracesOf = (suite) => [
         ...(suite.specs ?? [])
             .flatMap((entry) => entry.tests ?? [])
-            .filter((test) => !onlyFailed || test.status === 'unexpected' || test.status === 'flaky')
+            .filter((test) => test.status === 'unexpected' || test.status === 'flaky')
             .flatMap((test) => test.results ?? [])
             .flatMap((result) => result.attachments ?? [])
-            .flatMap(({ name, path: file }) => typeof file === 'string' && (0, safe_paths_1.isInsideRoot)(output, file)
-            ? [{ name, path: path.relative(output, (0, safe_paths_1.realPathOrSelf)(file)) }]
-            : []),
-        ...(suite.suites ?? []).flatMap((inner) => filesOf(inner, onlyFailed)),
+            // A test can attach any file under any name. Playwright before 1.32 numbers a second trace.
+            .filter((file) => file.name === 'trace' && typeof file.path === 'string')
+            .map((file) => file.path)
+            .filter((file) => /^trace(-\d+)?\.zip$/.test(path.basename(file)))
+            // With preserveOutput: 'never' Playwright has deleted them.
+            .filter((file) => (0, safe_paths_1.isInsideRoot)(output, file) && fs.existsSync(file)),
+        ...(suite.suites ?? []).flatMap(tracesOf),
     ];
     try {
         const { config, suites } = JSON.parse(fs.readFileSync(report, 'utf-8'));
         const fileOf = (suite) => (0, safe_paths_1.realPathOrSelf)(path.resolve(config.rootDir, suite.file ?? ''));
-        const own = suites.filter((suite) => fileOf(suite) === spec);
-        for (const suite of suites)
-            if (fileOf(suite) !== spec)
-                dependencies.add(fileOf(suite));
-        const named = new Set(own.flatMap((suite) => filesOf(suite, false)).map((file) => file.path.split(path.sep)[0]));
         return {
-            entries: (fs.existsSync(output) ? fs.readdirSync(output) : []).filter((entry) => own.length === suites.length || named.has(entry)),
-            traces: own
-                .flatMap((suite) => filesOf(suite, true))
-                // A test can attach any file under any name. Playwright before 1.32 numbers a second trace.
-                .filter((file) => file.name === 'trace' && /^trace(-\d+)?\.zip$/.test(path.basename(file.path)))
-                .map((file) => file.path),
+            traces: suites.filter((suite) => fileOf(suite) === spec).flatMap(tracesOf),
+            dependencies: suites.map(fileOf).filter((file) => file !== spec),
         };
     }
     catch {
-        core.info('📦 No readable Playwright report for this file, so its output is not kept');
-        return { entries: [], traces: [] };
+        core.info('📦 No readable Playwright report for this file, so no trace of it is uploaded');
+        return { traces: [], dependencies: [] };
     }
 }
 
@@ -40589,8 +40530,7 @@ async function runPlaywrightFile(filter, workDir, config, env = process.env, tra
             },
             ignoreReturnCode: true,
         });
-        const shown = traced?.shown ?? ((text) => text);
-        return { exitCode, stdout: shown(stdout), stderr: shown(stderr) };
+        return { exitCode, stdout, stderr };
     }
     finally {
         traced?.done();
@@ -40856,19 +40796,24 @@ function lastNavigation(testSource) {
  * each, so the last attempt wins, and a file filter that also matched another
  * spec does not get that spec's page in here. The printed paths come from
  * output model-written code can also print to, so only an error-context.md
- * inside the repo is read. What leaves the runner is its snapshot section
+ * inside the repo or this run's output folder is read. What leaves the runner is its snapshot section
  * and, when the test source shows one, the target of the test's last
  * page.goto before the failing line (see lastNavigation).
  * The result is at most MAX_PAGE_SNAPSHOT characters.
  */
-function readPageSnapshot(output, workDir, specFile) {
+function readPageSnapshot(output, workDir, specFile, 
+/** Playwright's output folder for this run, when it is not in the repo. */
+outputDir) {
     // Playwright dims this line when FORCE_COLOR is set in the workflow.
     // eslint-disable-next-line no-control-regex
     const plain = output.replace(/\x1b\[[0-9;]*m/g, '');
     const byTest = new Map();
     for (const [, rel] of plain.matchAll(/^\s*Error Context:\s*(\S*error-context\.md)\s*$/gm)) {
-        const file = path.resolve(workDir, rel);
-        if (path.basename(file) !== 'error-context.md' || !(0, safe_paths_1.isInsideRoot)(workDir, file))
+        // Playwright prints it relative to the real path of its working directory.
+        const file = path.resolve((0, safe_paths_1.realPathOrSelf)(workDir), rel);
+        if (path.basename(file) !== 'error-context.md')
+            continue;
+        if (![workDir, outputDir].some((root) => root && (0, safe_paths_1.isInsideRoot)(root, file)))
             continue;
         let text;
         try {
@@ -41009,7 +40954,8 @@ function fitSnapshot(tree, budget) {
 async function runSpec(test, filePath, config, workDir) {
     const startTime = Date.now();
     try {
-        const { exitCode, stdout, stderr } = await runPlaywrightFile((0, playwright_config_1.specFilter)(workDir, filePath), workDir, config, process.env, (0, spec_traces_1.traceSpec)(workDir, config, filePath));
+        const traced = (0, spec_traces_1.traceSpec)(workDir, config, filePath);
+        const { exitCode, stdout, stderr } = await runPlaywrightFile((0, playwright_config_1.specFilter)(workDir, filePath), workDir, config, process.env, traced);
         const duration = Date.now() - startTime;
         const passed = exitCode === 0;
         if (passed) {
@@ -41033,7 +40979,7 @@ async function runSpec(test, filePath, config, workDir) {
             error: stderr || stdout,
             stdout,
             pageSnapshot: config.sendPageSnapshot
-                ? readPageSnapshot(`${stdout}\n${stderr}`, workDir, path.relative(workDir, filePath))
+                ? readPageSnapshot(`${stdout}\n${stderr}`, workDir, path.relative(workDir, filePath), traced?.output)
                 : undefined,
         };
     }

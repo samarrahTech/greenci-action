@@ -30,7 +30,6 @@ import { runMigration, buildMigrationReportBody, countByStatus } from '../src/mi
 import { runBootstrap } from '../src/bootstrap-runner';
 import { runConvertedSpecs } from '../src/migration-verifier';
 import { uploadTraces } from '../src/trace-uploader';
-import { specTraces, startSpecTraces } from '../src/spec-traces';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -63,7 +62,7 @@ const mockPRContext = {
 };
 
 describe('index (run)', () => {
-  // A run empties test-results/greenci in its workspace: never in this checkout.
+  // A run writes into its workspace: never in this checkout.
   const workspace = process.env.GITHUB_WORKSPACE;
   let work: string;
   afterEach(() => {
@@ -75,7 +74,6 @@ describe('index (run)', () => {
   beforeEach(() => {
     work = fs.mkdtempSync(path.join(os.tmpdir(), 'greenci-index-'));
     process.env.GITHUB_WORKSPACE = work;
-    startSpecTraces(work, { ...mockConfig, projectId: undefined } as never);
     jest.clearAllMocks();
     (core.getInput as jest.Mock).mockImplementation((name: string) => {
       if (name === 'github-token') return 'mock-token';
@@ -187,9 +185,15 @@ describe('index (run)', () => {
 
   it('uploads traces with the project-id from the config', async () => {
     (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, projectId: 'p1' });
+    let there = false;
+    (uploadTraces as jest.Mock).mockImplementationOnce(async (dir: string) => {
+      there = fs.existsSync(path.dirname(dir));
+    });
     await executeRun();
+    expect(there).toBe(true);
+    expect(fs.existsSync(path.dirname((uploadTraces as jest.Mock).mock.calls[0][0]))).toBe(false);
     expect(uploadTraces).toHaveBeenCalledWith(
-      expect.stringMatching(/test-results.greenci$/),
+      expect.stringMatching(/greenci-playwright-.*specs$/),
       [],
       'https://api.greenci.ai',
       'mock-key',
@@ -199,25 +203,22 @@ describe('index (run)', () => {
     );
   });
 
-  it('uploads nothing when the trace folder cannot be cleared', async () => {
-    (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, projectId: 'p1' });
-    fs.symlinkSync(os.tmpdir(), path.join(work, 'test-results'));
-    await executeRun();
-    expect(generateAndRunTests).toHaveBeenCalled();
-    expect(uploadTraces).not.toHaveBeenCalled();
-    expect(core.warning).toHaveBeenCalledWith(
-      'Traces are not uploaded: test-results is a symbolic link'
-    );
-  });
-
   it.each(['bootstrap', 'migrate'])('leaves the output folder alone in %s mode', async (mode) => {
     (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, projectId: 'p1', mode });
-    const own = path.join(work, 'test-results', 'greenci', 'own.txt');
-    fs.mkdirSync(path.dirname(own), { recursive: true });
-    fs.writeFileSync(own, '');
+    const runnerTemp = process.env.RUNNER_TEMP;
+    process.env.RUNNER_TEMP = work;
+    const during: string[][] = [];
+    for (const run of [runBootstrap, runMigration])
+      (run as jest.Mock).mockImplementationOnce(async () => {
+        during.push(fs.readdirSync(work));
+        throw new Error('stop');
+      });
     await executeRun();
-    expect(fs.existsSync(own)).toBe(true);
-    expect(specTraces()).toBeNull();
+    if (runnerTemp === undefined) delete process.env.RUNNER_TEMP;
+    else process.env.RUNNER_TEMP = runnerTemp;
+    expect(during).toEqual([[]]);
+    (runBootstrap as jest.Mock).mockReset();
+    (runMigration as jest.Mock).mockReset();
   });
 
   it('should skip when no testable files', async () => {

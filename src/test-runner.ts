@@ -7,6 +7,7 @@ import {
   resolveTestPath,
   assertStaysInRepo,
   isInsideRoot,
+  realPathOrSelf,
   prepareTestFile,
   ALLOWED_SUFFIX,
 } from './safe-paths';
@@ -334,8 +335,7 @@ export async function runPlaywrightFile(
       },
       ignoreReturnCode: true,
     });
-    const shown = traced?.shown ?? ((text: string) => text);
-    return { exitCode, stdout: shown(stdout), stderr: shown(stderr) };
+    return { exitCode, stdout, stderr };
   } finally {
     traced?.done();
   }
@@ -691,7 +691,7 @@ function lastNavigation(testSource: string | undefined): string | undefined {
  * each, so the last attempt wins, and a file filter that also matched another
  * spec does not get that spec's page in here. The printed paths come from
  * output model-written code can also print to, so only an error-context.md
- * inside the repo is read. What leaves the runner is its snapshot section
+ * inside the repo or this run's output folder is read. What leaves the runner is its snapshot section
  * and, when the test source shows one, the target of the test's last
  * page.goto before the failing line (see lastNavigation).
  * The result is at most MAX_PAGE_SNAPSHOT characters.
@@ -699,7 +699,9 @@ function lastNavigation(testSource: string | undefined): string | undefined {
 export function readPageSnapshot(
   output: string,
   workDir: string,
-  specFile?: string
+  specFile?: string,
+  /** Playwright's output folder for this run, when it is not in the repo. */
+  outputDir?: string
 ): string | undefined {
   // Playwright dims this line when FORCE_COLOR is set in the workflow.
   // eslint-disable-next-line no-control-regex
@@ -709,8 +711,10 @@ export function readPageSnapshot(
     { name: string; folder: string; tree: string; navigation?: string }
   >();
   for (const [, rel] of plain.matchAll(/^\s*Error Context:\s*(\S*error-context\.md)\s*$/gm)) {
-    const file = path.resolve(workDir, rel);
-    if (path.basename(file) !== 'error-context.md' || !isInsideRoot(workDir, file)) continue;
+    // Playwright prints it relative to the real path of its working directory.
+    const file = path.resolve(realPathOrSelf(workDir), rel);
+    if (path.basename(file) !== 'error-context.md') continue;
+    if (![workDir, outputDir].some((root) => root && isInsideRoot(root, file))) continue;
     let text: string;
     try {
       text = fs.readFileSync(file, 'utf8');
@@ -862,12 +866,13 @@ async function runSpec(
   const startTime = Date.now();
 
   try {
+    const traced = traceSpec(workDir, config, filePath);
     const { exitCode, stdout, stderr } = await runPlaywrightFile(
       specFilter(workDir, filePath),
       workDir,
       config,
       process.env,
-      traceSpec(workDir, config, filePath)
+      traced
     );
 
     const duration = Date.now() - startTime;
@@ -892,7 +897,12 @@ async function runSpec(
       error: stderr || stdout,
       stdout,
       pageSnapshot: config.sendPageSnapshot
-        ? readPageSnapshot(`${stdout}\n${stderr}`, workDir, path.relative(workDir, filePath))
+        ? readPageSnapshot(
+            `${stdout}\n${stderr}`,
+            workDir,
+            path.relative(workDir, filePath),
+            traced?.output
+          )
         : undefined,
     };
   } catch (error) {
