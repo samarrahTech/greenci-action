@@ -277,6 +277,8 @@ export interface MigrationReport {
   failed: number;
   files: MigrationResult[];
   duration: number;
+  /** Paths this run committed; none when nothing was. */
+  committedFiles?: string[];
   /** Why the converted files could not be committed. */
   commitError?: string;
   /** Set when the pull request comes from a fork: why its specs were not committed. */

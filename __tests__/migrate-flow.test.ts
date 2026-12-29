@@ -29,7 +29,8 @@ jest.mock('../src/test-runner', () => ({
 
 /** The pull request's branch, and the comments on the pull request. */
 let branch: Map<string, string>;
-let comments: { id: number; body: string; html_url: string }[];
+const user = { login: 'github-actions[bot]', type: 'Bot' };
+let comments: { id: number; user: typeof user; body: string; html_url: string }[];
 let workDir: string;
 const healTest = jest.fn();
 
@@ -39,7 +40,7 @@ function fakeGitHub() {
   const issues = {
     listComments: async () => ({ data: comments }),
     createComment: async ({ body }: { body: string }) => {
-      comments.push({ id: comments.length + 1, body, html_url: 'url' });
+      comments.push({ id: comments.length + 1, user, body, html_url: 'url' });
       return { data: comments[comments.length - 1] };
     },
     updateComment: async ({ comment_id, body }: { comment_id: number; body: string }) => {
@@ -48,6 +49,7 @@ function fakeGitHub() {
     },
   };
   return {
+    graphql: async () => ({ viewer: { login: user.login } }),
     paginate: async (list: () => Promise<{ data: unknown }>) => (await list()).data,
     rest: {
       issues,
@@ -147,6 +149,7 @@ describe('migrate, from push to push', () => {
     branch.set('cypress/e2e/good.cy.ts', "cy.contains('PASS')");
     branch.set('cypress/e2e/bad.cy.ts', "cy.contains('x')");
     expect(await push()).toMatchObject({ 'tests-passed': '1', 'tests-failed': '1' });
+    expect(comments[0].body).toContain('They are committed as converted');
     const converted = branch.get('e2e/bad.spec.ts');
     expect(converted).toContain('// converted');
 

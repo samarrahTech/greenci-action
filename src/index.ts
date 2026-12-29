@@ -86,11 +86,12 @@ async function run(): Promise<void> {
       if (config.autoCommit && token && converted.length > 0 && prContext) {
         core.info('📝 Committing converted tests...');
         try {
-          const { existing } = await commitNewFiles(
+          const { committed, existing } = await commitNewFiles(
             token,
             prContext,
             converted.map((f) => ({ path: f.target, content: f.code }))
           );
+          report.committedFiles = committed;
           // This run's result is about its own conversion, which is dropped.
           for (const file of converted.filter((f) => existing.includes(f.target))) {
             file.status = 'skipped';

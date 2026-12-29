@@ -32915,7 +32915,7 @@ module.exports = {
 /***/ },
 
 /***/ 3473
-(__unused_webpack_module, exports) {
+(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
 
@@ -32936,6 +32936,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.lintAssertions = lintAssertions;
 exports.rejectTautologies = rejectTautologies;
 exports.renderRejectedSection = renderRejectedSection;
+const text_1 = __nccwpck_require__(8992);
 /**
  * Probe strings a "matches anything" pattern must accept. Deliberately
  * dissimilar (scheme, host, shape), so a pattern that checks a real property
@@ -33054,7 +33055,8 @@ function renderRejectedSection(rejected) {
     body +=
         'GreenCI checks every generated test for at least one assertion a real page could falsify. ' +
             'These had none, so they were not written — a test that is always green only inflates the count:\n\n';
-    body += rejected.map((r) => `- \`${r.filename}\` — ${r.reason}`).join('\n') + '\n\n';
+    body +=
+        rejected.map((r) => `- ${(0, text_1.inertText)(r.filename)} — ${(0, text_1.inertText)(r.reason)}`).join('\n') + '\n\n';
     return body;
 }
 // ---------------------------------------------------------------------------
@@ -33926,6 +33928,7 @@ const self_healer_1 = __nccwpck_require__(6523);
 const context_builder_1 = __nccwpck_require__(3070);
 const git_ops_1 = __nccwpck_require__(7482);
 const safe_paths_1 = __nccwpck_require__(3);
+const text_1 = __nccwpck_require__(8992);
 const assertion_lint_1 = __nccwpck_require__(3473);
 /**
  * Bootstrap mode: build a foundational suite for an app with no tests.
@@ -34174,7 +34177,7 @@ function buildBootstrapPRBody(journeys, passed, failed, healed, suspectedBugs, s
     if (suspectedBugs.length > 0) {
         body += '### 🚨 Possible app bugs found during bootstrap\n';
         for (const bug of suspectedBugs) {
-            body += `- \`${bug.filename}\` — ${bug.reasoning}\n`;
+            body += `- ${(0, text_1.inertText)(bug.filename)} — ${(0, text_1.inertText)(bug.reasoning)}\n`;
         }
         body += '\n';
     }
@@ -34184,8 +34187,9 @@ function buildBootstrapPRBody(journeys, passed, failed, healed, suspectedBugs, s
         body +=
             'These journeys produced a file with the same name as a test already in your repo. GreenCI never overwrites your tests, so the new one was committed alongside it. Diff the pair and keep the one you prefer:\n\n';
         body +=
-            renamedCommitted.map((r) => `- \`${r.from}\` (yours) → \`${r.to}\` (generated)`).join('\n') +
-                '\n\n';
+            renamedCommitted
+                .map((r) => `- ${(0, text_1.inertText)(r.from)} (yours) → ${(0, text_1.inertText)(r.to)} (generated)`)
+                .join('\n') + '\n\n';
     }
     body += (0, assertion_lint_1.renderRejectedSection)(setup.rejected);
     const authNames = new Set(setup.authBlocked.map((a) => a.filename));
@@ -34195,7 +34199,7 @@ function buildBootstrapPRBody(journeys, passed, failed, healed, suspectedBugs, s
     const notRun = setup.authBlocked.filter((a) => a.kind === 'setup-not-run');
     if (signInFailed.length > 0) {
         body += '### 🔐 ' + signInFailed.length + ' journey(s) blocked: sign-in did not complete\n';
-        body += signInFailed.map((a) => `- \`${a.filename}\``).join('\n') + '\n\n';
+        body += signInFailed.map((a) => `- ${(0, text_1.inertText)(a.filename)}`).join('\n') + '\n\n';
         body +=
             'The login setup (`' +
                 setup.testDir +
@@ -34206,9 +34210,9 @@ function buildBootstrapPRBody(journeys, passed, failed, healed, suspectedBugs, s
         body += '- Sign-in is genuinely broken — worth checking by hand\n\n';
         if (setup.authSetupOutput) {
             body +=
-                'The sign-in step (“Signing in via auth.setup.ts” in the workflow log) failed with:\n\n```\n' +
-                    setup.authSetupOutput.trim().substring(0, 1200) +
-                    '\n```\n\n';
+                'The sign-in step (“Signing in via auth.setup.ts” in the workflow log) failed with:\n\n' +
+                    (0, text_1.codeBlock)(setup.authSetupOutput.trim().substring(0, 1200)) +
+                    '\n';
         }
         else {
             body += 'The exact error is in the workflow log under the `[setup]` project. ';
@@ -34217,7 +34221,7 @@ function buildBootstrapPRBody(journeys, passed, failed, healed, suspectedBugs, s
     }
     if (notRun.length > 0) {
         body += '### 🔐 ' + notRun.length + ' journey(s) blocked: no signed-in session was available\n';
-        body += notRun.map((a) => `- \`${a.filename}\``).join('\n') + '\n\n';
+        body += notRun.map((a) => `- ${(0, text_1.inertText)(a.filename)}`).join('\n') + '\n\n';
         body +=
             '`TEST_USER_EMAIL` / `TEST_USER_PASSWORD` are set, but no `playwright/.auth/user.json` session existed when these specs ran.\n\n';
         if (setup.authSetupStatus === 'no-session-file') {
@@ -34247,7 +34251,7 @@ function buildBootstrapPRBody(journeys, passed, failed, healed, suspectedBugs, s
     }
     if (needsCreds.length > 0) {
         body += '### 🔐 ' + needsCreds.length + ' journey(s) need login credentials\n';
-        body += needsCreds.map((a) => `- \`${a.filename}\``).join('\n') + '\n\n';
+        body += needsCreds.map((a) => `- ${(0, text_1.inertText)(a.filename)}`).join('\n') + '\n\n';
         const file = `\`${setup.testDir}/auth.setup.ts\``;
         body += setup.withAuth
             ? `A ready-made login setup (${file}) is included in this PR. To activate these tests:\n\n`
@@ -34264,7 +34268,7 @@ function buildBootstrapPRBody(journeys, passed, failed, healed, suspectedBugs, s
     }
     if (otherFailed.length > 0) {
         body += '### Failing tests (see the workflow log)\n';
-        body += otherFailed.map((f) => `- \`${f.filename}\``).join('\n') + '\n\n';
+        body += otherFailed.map((f) => `- ${(0, text_1.inertText)(f.filename)}`).join('\n') + '\n\n';
         body +=
             'Common causes: pages that need seeded data, or flows the captured pages did not cover.\n\n';
     }
@@ -35879,7 +35883,8 @@ async function run() {
             if (config.autoCommit && token && converted.length > 0 && prContext) {
                 core.info('📝 Committing converted tests...');
                 try {
-                    const { existing } = await (0, git_ops_1.commitNewFiles)(token, prContext, converted.map((f) => ({ path: f.target, content: f.code })));
+                    const { committed, existing } = await (0, git_ops_1.commitNewFiles)(token, prContext, converted.map((f) => ({ path: f.target, content: f.code })));
+                    report.committedFiles = committed;
                     // This run's result is about its own conversion, which is dropped.
                     for (const file of converted.filter((f) => existing.includes(f.target))) {
                         file.status = 'skipped';
@@ -36377,7 +36382,7 @@ exports.hasConvertedSpec = hasConvertedSpec;
 exports.isExisting = isExisting;
 exports.buildMigrationReportBody = buildMigrationReportBody;
 const playwright_converter_1 = __nccwpck_require__(5945);
-const pr_reporter_1 = __nccwpck_require__(6183);
+const text_1 = __nccwpck_require__(8992);
 const STATUS_ICON = {
     converted: '✅',
     'needs-review': '⚠️',
@@ -36395,7 +36400,7 @@ function isExisting(file) {
 }
 /** A path as a code span, also inside a table cell. A pull request chooses its file names. */
 function codeSpan(p) {
-    return (0, pr_reporter_1.inertText)(p).replace(/\|/g, '\\|');
+    return (0, text_1.inertText)(p).replace(/\|/g, '\\|');
 }
 function buildMigrationReportBody(report) {
     const duration = (report.duration / 1000).toFixed(1);
@@ -36414,11 +36419,12 @@ function buildMigrationReportBody(report) {
         body += `| Skipped | ⏭️ ${skipped.length} |\n`;
     body += `| Duration | ${duration}s |\n\n`;
     if (report.commitError !== undefined) {
-        body += `> ⚠️ **Nothing was committed.** The converted files are not on this branch, also where a section below says they are. Give the workflow \`contents: write\` permission if it does not have it, and run it again. Error: ${(0, pr_reporter_1.inertText)(report.commitError)}\n\n`;
+        body += `> ⚠️ **Nothing was committed.** The converted files are not on this branch. Give the workflow \`contents: write\` permission if it does not have it, and run it again. Error: ${(0, text_1.inertText)(report.commitError)}\n\n`;
     }
     if (report.commitSkipped)
         body += `⚠️ ${report.commitSkipped}\n\n`;
-    const fate = report.commitSkipped ? 'They were not committed' : 'They are committed as converted';
+    const committed = (report.committedFiles?.length ?? 0) > 0;
+    const fate = committed ? 'They are committed as converted' : 'They were not committed';
     // File details
     if (report.files.length > 0) {
         body += `### File Details\n\n`;
@@ -36441,7 +36447,7 @@ function buildMigrationReportBody(report) {
     const healed = withOutcome('healed');
     if (healed.length > 0) {
         body += `### 🔧 Converted Specs GreenCI Healed\n\n`;
-        body += `These failed their first run and the self-healer fixed them. ${report.commitSkipped ? 'The healed versions were not committed' : 'The committed file is the healed version; review it against the Cypress original'}:\n\n`;
+        body += `These failed their first run and the self-healer fixed them. ${committed ? 'The committed file is the healed version; review it against the Cypress original' : 'The healed versions were not committed'}:\n\n`;
         for (const file of healed) {
             const flagged = file.status !== 'needs-review'
                 ? ''
@@ -36459,9 +36465,9 @@ function buildMigrationReportBody(report) {
         for (const file of bugs) {
             body += `- ${codeSpan(file.target)}\n`;
             if (file.run?.reasoning)
-                body += detailsBlock('Why', file.run.reasoning);
+                body += (0, text_1.detailsBlock)('Why', file.run.reasoning);
             if (file.run?.error)
-                body += detailsBlock('Error', file.run.error);
+                body += (0, text_1.detailsBlock)('Error', file.run.error);
         }
         body += '\n';
     }
@@ -36473,7 +36479,7 @@ function buildMigrationReportBody(report) {
             const tried = file.run?.attempts ? ` (${attemptsText(file.run)})` : '';
             body += `- ${codeSpan(file.target)}${tried}\n`;
             if (file.run?.error)
-                body += detailsBlock('Error', file.run.error);
+                body += (0, text_1.detailsBlock)('Error', file.run.error);
         }
         body += '\n';
     }
@@ -36484,7 +36490,7 @@ function buildMigrationReportBody(report) {
         for (const file of notRun) {
             body += `- ${codeSpan(file.target)}\n`;
             if (file.run?.error)
-                body += detailsBlock('Error', file.run.error);
+                body += (0, text_1.detailsBlock)('Error', file.run.error);
         }
         body += '\n';
     }
@@ -36510,7 +36516,7 @@ function buildMigrationReportBody(report) {
             const result = file.run ? runLabel(file.run) : file.notes[0];
             body += `- ${codeSpan(file.target)} (from ${codeSpan(file.source)}): ${result}\n`;
             if (file.run?.error)
-                body += detailsBlock('Error', file.run.error);
+                body += (0, text_1.detailsBlock)('Error', file.run.error);
         }
         body += '\n';
     }
@@ -36565,20 +36571,6 @@ function runLabel(run) {
 function attemptsText(run) {
     const n = run?.attempts ?? 0;
     return `${n} attempt${n === 1 ? '' : 's'}`;
-}
-/**
- * First lines of a text (an error, the healer's reasoning), folded and kept
- * inside the list item: every line indented, and a fence longer than any
- * backtick run in the text so it cannot close the block early.
- */
-function detailsBlock(summary, text) {
-    const lines = text.split(/\r\n?|\n/).slice(0, 5);
-    let longest = 0;
-    for (const run of lines.join('\n').match(/`+/g) ?? [])
-        longest = Math.max(longest, run.length);
-    const fence = '`'.repeat(Math.max(3, longest + 1));
-    const indented = lines.map((l) => `  ${l}`).join('\n');
-    return `  <details><summary>${summary}</summary>\n\n  ${fence}\n${indented}\n  ${fence}\n  </details>\n\n`;
 }
 
 
@@ -37625,9 +37617,9 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.postReport = postReport;
 exports.postComment = postComment;
 exports.fitComment = fitComment;
-exports.inertText = inertText;
 const github = __importStar(__nccwpck_require__(3228));
 const assertion_lint_1 = __nccwpck_require__(3473);
+const text_1 = __nccwpck_require__(8992);
 const COMMENT_MARKER = '<!-- greenci-report -->';
 /** Test titles listed across the whole comment, to stay far below GitHub's 65,536-character limit. */
 const MAX_TITLES_IN_COMMENT = 100;
@@ -37636,7 +37628,9 @@ async function postReport(token, prContext, report) {
 }
 /**
  * Post a report comment cut to fit GitHub's limit, or update the one an
- * earlier run posted (found by its marker). Returns the comment's URL.
+ * earlier run posted: it starts with the marker, and the token's own account
+ * wrote it. Anyone can write the marker, and the author of a comment can edit
+ * it later. Returns the comment's URL.
  */
 async function postComment(token, prContext, report, marker) {
     const octokit = github.getOctokit(token);
@@ -37648,7 +37642,11 @@ async function postComment(token, prContext, report, marker) {
         issue_number: prContext.prNumber,
         per_page: 100,
     });
-    const existingComment = comments.find((c) => c.body?.includes(marker));
+    const candidates = comments.filter((c) => c.body?.startsWith(marker));
+    const own = candidates.length > 0 ? await ownLogin(octokit) : null;
+    const existingComment = candidates.find(({ user }) => own === null
+        ? user?.type === 'Bot'
+        : user?.login === own || (user?.type === 'Bot' && user.login === `${own}[bot]`));
     if (existingComment) {
         const { data } = await octokit.rest.issues.updateComment({
             owner: prContext.owner,
@@ -37666,6 +37664,19 @@ async function postComment(token, prContext, report, marker) {
     });
     return data.html_url;
 }
+/**
+ * The account the token writes as, null when GitHub does not say. GraphQL,
+ * because the REST endpoint refuses the workflow's own token.
+ */
+async function ownLogin(octokit) {
+    try {
+        const { viewer } = await octokit.graphql('{ viewer { login } }');
+        return viewer.login;
+    }
+    catch {
+        return null;
+    }
+}
 /** GitHub rejects a comment body over 65,536 characters; then the PR would get no report at all. */
 const MAX_COMMENT = 65000;
 function fitComment(body) {
@@ -37675,17 +37686,10 @@ function fitComment(body) {
     const cut = body.lastIndexOf('\n', MAX_COMMENT - note.length);
     return body.slice(0, cut > 0 ? cut : MAX_COMMENT - note.length) + note;
 }
-/** One-line code span: markdown, HTML and mentions inside it render as text. */
-function inertText(text) {
-    const oneLine = text
-        .replace(/[\r\n]+/g, ' ')
-        .replace(/`/g, "'")
-        .trim();
-    return '`' + oneLine + '`';
-}
 function buildReportBody(report) {
     const hasSuspectedBugs = (report.suspectedBugs?.length ?? 0) > 0;
     const suite = report.existingSuite;
+    const committed = report.committedFiles.length > 0;
     const statusEmoji = hasSuspectedBugs
         ? '🚨'
         : report.generationError ||
@@ -37704,11 +37708,9 @@ function buildReportBody(report) {
         body += `### 🚨 Possible App Regressions Detected\n\n`;
         body += `The self-healer declined to "fix" ${report.suspectedBugs.length} failing test(s) because the failure looks like a real application bug, not a test problem:\n\n`;
         for (const bug of report.suspectedBugs) {
-            body += `- \`${bug.filename}\` — ${bug.reasoning}\n`;
-            if (bug.error) {
-                const errorPreview = bug.error.split('\n').slice(0, 5).join('\n');
-                body += `  <details><summary>Error output</summary>\n\n  \`\`\`\n  ${errorPreview}\n  \`\`\`\n  </details>\n`;
-            }
+            body += `- ${(0, text_1.inertText)(bug.filename)} — ${(0, text_1.inertText)(bug.reasoning)}\n`;
+            if (bug.error)
+                body += (0, text_1.detailsBlock)('Error output', bug.error);
         }
         body += `\nPlease review these before merging.\n\n`;
     }
@@ -37723,7 +37725,7 @@ function buildReportBody(report) {
     else if (report.skippedReason && report.testsGenerated === 0) {
         // The reason is model output the diff can steer: show it as inert text,
         // never as markdown (links, images, @mentions) under the bot's name.
-        body += `**Nothing to test in this diff.** Model's reason: ${inertText(report.skippedReason)}\n\n`;
+        body += `**Nothing to test in this diff.** Model's reason: ${(0, text_1.inertText)(report.skippedReason)}\n\n`;
     }
     // Summary table
     body += `| Metric | Value |\n`;
@@ -37749,16 +37751,16 @@ function buildReportBody(report) {
             const detail = report.testDetails?.[test.filename];
             // Only a passing spec can reach the branch; a failing rewrite stays on
             // the runner and the file in the repo is untouched.
-            const replaced = test.passed && detail?.replacedExisting && !report.commitSkipped
+            const replaced = test.passed && detail?.replacedExisting && committed
                 ? ' ♻️ **updated a spec file that was already in the repo**'
                 : '';
-            body += `- ${icon} \`${test.filename}\` (${dur}s)${replaced}\n`;
+            body += `- ${icon} ${(0, text_1.inertText)(test.filename)} (${dur}s)${replaced}\n`;
             // What the spec claims to check, so the reviewer can judge it without
             // opening the file. Titles are model output: inert text only. Capped
             // overall so a large run stays under GitHub's comment size limit.
             if (detail && titlesShown < MAX_TITLES_IN_COMMENT) {
                 for (const title of detail.titles) {
-                    body += `  - ${inertText(title)}\n`;
+                    body += `  - ${(0, text_1.inertText)(title)}\n`;
                 }
                 titlesShown += detail.titles.length;
                 if (detail.moreTitles > 0)
@@ -37768,7 +37770,7 @@ function buildReportBody(report) {
                 titlesOmitted = true;
             }
             if (!test.passed && test.error)
-                body += errorDetails(test.error);
+                body += (0, text_1.detailsBlock)('Error', test.error);
         }
         if (titlesOmitted)
             body += '\nTest titles of the remaining specs are left out to keep this comment short.\n';
@@ -37781,11 +37783,11 @@ function buildReportBody(report) {
         body += `### 🔧 Self-Healed Tests\n\n`;
         for (const healedTest of report.healedTests) {
             const reason = healedTest.verdict?.reasoning || healedTest.description;
-            body += `- \`${healedTest.filename}\` — ${reason}\n`;
+            body += `- ${(0, text_1.inertText)(healedTest.filename)} — ${(0, text_1.inertText)(reason)}\n`;
         }
-        body += report.commitSkipped
-            ? '\n'
-            : `\nHealed tests are committed to this PR — review the diff like any other change.\n\n`;
+        body += committed
+            ? `\nHealed tests are committed to this PR — review the diff like any other change.\n\n`
+            : '\n';
     }
     // Tautologies dropped before running — say so, or the count looks lower
     // than what the model proposed for no visible reason.
@@ -37796,7 +37798,7 @@ function buildReportBody(report) {
     if (report.committedFiles.length > 0) {
         body += `### 📝 Committed Files\n\n`;
         for (const file of report.committedFiles) {
-            body += `- \`${file}\`\n`;
+            body += `- ${(0, text_1.inertText)(file)}\n`;
         }
         body += '\n';
     }
@@ -37804,18 +37806,13 @@ function buildReportBody(report) {
     if (report.filesChanged.length > 0) {
         body += `<details><summary>📂 Files Analyzed (${report.filesChanged.length})</summary>\n\n`;
         for (const file of report.filesChanged) {
-            body += `- \`${file}\`\n`;
+            body += `- ${(0, text_1.inertText)(file)}\n`;
         }
         body += `</details>\n\n`;
     }
     body += `---\n`;
     body += `*Generated by [GreenCI](https://greenci.ai) 🌱*\n`;
     return body;
-}
-/** First lines of a failure, folded. */
-function errorDetails(error) {
-    const errorPreview = error.split('\n').slice(0, 5).join('\n');
-    return `  <details><summary>Error</summary>\n\n  \`\`\`\n  ${errorPreview}\n  \`\`\`\n  </details>\n\n`;
 }
 /** Failing committed specs listed with their error, then by name only, then left out. */
 const MAX_SUITE_FAILURES_WITH_ERROR = 20;
@@ -37834,9 +37831,9 @@ function renderExistingSuite(suite) {
     body += skippedNote;
     const failing = suite.results.filter((x) => !x.passed);
     failing.slice(0, MAX_SUITE_NAMES).forEach((r, i) => {
-        body += `- ❌ \`${r.filename}\` (${(r.duration / 1000).toFixed(1)}s)\n`;
+        body += `- ❌ ${(0, text_1.inertText)(r.filename)} (${(r.duration / 1000).toFixed(1)}s)\n`;
         if (r.error && i < MAX_SUITE_FAILURES_WITH_ERROR)
-            body += errorDetails(r.error);
+            body += (0, text_1.detailsBlock)('Error', r.error);
     });
     if (failing.length > MAX_SUITE_NAMES) {
         body += `- and ${failing.length - MAX_SUITE_NAMES} more failing spec(s), see the workflow log\n`;
@@ -37849,7 +37846,7 @@ function renderExistingSuite(suite) {
     if (passing.length > 0) {
         body += `<details><summary>Passing (${passing.length})</summary>\n\n`;
         for (const r of passing.slice(0, MAX_SUITE_NAMES))
-            body += `- ✅ \`${r.filename}\`\n`;
+            body += `- ✅ ${(0, text_1.inertText)(r.filename)}\n`;
         if (passing.length > MAX_SUITE_NAMES)
             body += `- and ${passing.length - MAX_SUITE_NAMES} more\n`;
         body += `</details>\n\n`;
@@ -40685,12 +40682,40 @@ function cleanupTests(filePaths) {
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.cut = cut;
+exports.inertText = inertText;
+exports.codeBlock = codeBlock;
+exports.detailsBlock = detailsBlock;
 /** Cut to at most max UTF-16 units without leaving half a surrogate pair, which JSON sends as a lone \\ud83d. */
 function cut(text, max) {
     if (text.length <= max)
         return text;
     const end = /[\uD800-\uDBFF]/.test(text[max - 1]) ? max - 1 : max;
     return text.slice(0, end);
+}
+/** One-line code span: markdown, HTML and mentions inside it render as text. */
+function inertText(text) {
+    const oneLine = text
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/`/g, "'")
+        .trim();
+    return '`' + oneLine + '`';
+}
+/** A code block whose fence is longer than any backtick run in the text, so the text cannot close it. */
+function codeBlock(text, indent = '') {
+    const lines = text.split(/\r\n?|\n/);
+    let longest = 0;
+    for (const run of text.match(/`+/g) ?? [])
+        longest = Math.max(longest, run.length);
+    const fence = '`'.repeat(Math.max(3, longest + 1));
+    return [fence, ...lines, fence].map((l) => indent + l).join('\n') + '\n';
+}
+/** First lines of a text (an error, the healer's reasoning), folded, inside a list item. */
+function detailsBlock(summary, text) {
+    const start = text
+        .split(/\r\n?|\n/)
+        .slice(0, 5)
+        .join('\n');
+    return `  <details><summary>${summary}</summary>\n\n${codeBlock(start, '  ')}  </details>\n\n`;
 }
 
 

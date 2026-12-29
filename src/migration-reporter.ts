@@ -1,6 +1,6 @@
 import { MigrationReport, MigrationResult, MigrationRun } from './types';
 import { leftovers } from './playwright-converter';
-import { inertText } from './pr-reporter';
+import { detailsBlock, inertText } from './text';
 
 const STATUS_ICON: Record<MigrationResult['status'], string> = {
   converted: '✅',
@@ -45,10 +45,11 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   body += `| Duration | ${duration}s |\n\n`;
 
   if (report.commitError !== undefined) {
-    body += `> ⚠️ **Nothing was committed.** The converted files are not on this branch, also where a section below says they are. Give the workflow \`contents: write\` permission if it does not have it, and run it again. Error: ${inertText(report.commitError)}\n\n`;
+    body += `> ⚠️ **Nothing was committed.** The converted files are not on this branch. Give the workflow \`contents: write\` permission if it does not have it, and run it again. Error: ${inertText(report.commitError)}\n\n`;
   }
   if (report.commitSkipped) body += `⚠️ ${report.commitSkipped}\n\n`;
-  const fate = report.commitSkipped ? 'They were not committed' : 'They are committed as converted';
+  const committed = (report.committedFiles?.length ?? 0) > 0;
+  const fate = committed ? 'They are committed as converted' : 'They were not committed';
 
   // File details
   if (report.files.length > 0) {
@@ -76,7 +77,7 @@ export function buildMigrationReportBody(report: MigrationReport): string {
   const healed = withOutcome('healed');
   if (healed.length > 0) {
     body += `### 🔧 Converted Specs GreenCI Healed\n\n`;
-    body += `These failed their first run and the self-healer fixed them. ${report.commitSkipped ? 'The healed versions were not committed' : 'The committed file is the healed version; review it against the Cypress original'}:\n\n`;
+    body += `These failed their first run and the self-healer fixed them. ${committed ? 'The committed file is the healed version; review it against the Cypress original' : 'The healed versions were not committed'}:\n\n`;
     for (const file of healed) {
       const flagged =
         file.status !== 'needs-review'
@@ -209,18 +210,4 @@ function runLabel(run: MigrationRun | undefined): string {
 function attemptsText(run: MigrationRun | undefined): string {
   const n = run?.attempts ?? 0;
   return `${n} attempt${n === 1 ? '' : 's'}`;
-}
-
-/**
- * First lines of a text (an error, the healer's reasoning), folded and kept
- * inside the list item: every line indented, and a fence longer than any
- * backtick run in the text so it cannot close the block early.
- */
-function detailsBlock(summary: string, text: string): string {
-  const lines = text.split(/\r\n?|\n/).slice(0, 5);
-  let longest = 0;
-  for (const run of lines.join('\n').match(/`+/g) ?? []) longest = Math.max(longest, run.length);
-  const fence = '`'.repeat(Math.max(3, longest + 1));
-  const indented = lines.map((l) => `  ${l}`).join('\n');
-  return `  <details><summary>${summary}</summary>\n\n  ${fence}\n${indented}\n  ${fence}\n  </details>\n\n`;
 }
