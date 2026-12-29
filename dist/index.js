@@ -37788,7 +37788,7 @@ function buildReportBody(report) {
         }
         body += committed
             ? `\nHealed tests are committed to this PR — review the diff like any other change.\n\n`
-            : '\n';
+            : '\nThe healed versions were not committed.\n\n';
     }
     // Tautologies dropped before running — say so, or the count looks lower
     // than what the model proposed for no visible reason.

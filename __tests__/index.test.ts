@@ -380,6 +380,16 @@ describe('index (run)', () => {
     if (!autoCommit) expect(core.warning).toHaveBeenCalledWith(skip);
   });
 
+  it.each([[['e2e/app.spec.ts']], [[]]])(
+    'reports as committed exactly what was committed (%j)',
+    async (committed) => {
+      (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, autoCommit: true });
+      (commitTests as jest.Mock).mockResolvedValue(committed);
+      await executeRun();
+      expect((postReport as jest.Mock).mock.calls[0][2].committedFiles).toEqual(committed);
+    }
+  );
+
   it('commits the code GreenCI wrote, whatever is on disk after the run', async () => {
     (getConfig as jest.Mock).mockReturnValue({ ...mockConfig, autoCommit: true });
     await executeRun();

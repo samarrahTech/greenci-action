@@ -224,6 +224,19 @@ describe('migrate, from push to push', () => {
     expect(comments[0].body).toContain('this pull request comes from a fork');
   });
 
+  it('claims no commit in the comment when the commit fails', async () => {
+    const octokit = fakeGitHub();
+    octokit.rest.git.createCommit = async () => {
+      throw new Error('Resource not accessible by integration');
+    };
+    (github.getOctokit as jest.Mock).mockReturnValue(octokit);
+    branch.set('cypress/e2e/bad.cy.ts', "cy.contains('x')");
+    await push();
+    expect(comments[0].body).toContain('**Nothing was committed.**');
+    expect(comments[0].body).toContain('They were not committed');
+    expect(comments[0].body).not.toContain('committed as converted');
+  });
+
   it('commits a heal that passes', async () => {
     branch.set('cypress/e2e/a.cy.ts', "cy.contains('x')");
     healTest.mockResolvedValue({ filename: 'x', code: 'await expect(page).toHaveURL("PASS")' });

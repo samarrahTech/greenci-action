@@ -96,6 +96,7 @@ describe('postReport', () => {
       expect(committed.body).toMatch(/updated a spec file/);
       if (commitSkipped) expect(body).toContain(`⚠️ ${commitSkipped}`);
       expect(body).not.toMatch(/are committed to this PR|updated a spec file/);
+      expect(body).toContain('The healed versions were not committed.');
     }
   );
 
@@ -312,14 +313,14 @@ describe('postReport', () => {
         ...report,
         testDetails: {
           'e2e/a.spec.ts': {
-            titles: ['adds a note and keeps it after reload', 'see [x](https://evil) @org/team'],
+            titles: ['adds a note and keeps it after reload', 'see `[x](https://evil) @org/team'],
             moreTitles: 2,
             replacedExisting: false,
           },
         },
       });
       expect(body).toContain(
-        '- ✅ `e2e/a.spec.ts` (3.0s)\n  - `adds a note and keeps it after reload`\n  - `see [x](https://evil) @org/team`\n  - and 2 more\n'
+        '- ✅ `e2e/a.spec.ts` (3.0s)\n  - `adds a note and keeps it after reload`\n  - ``see `[x](https://evil) @org/team``\n  - and 2 more\n'
       );
       expect(body).not.toContain('updated a spec file');
     });

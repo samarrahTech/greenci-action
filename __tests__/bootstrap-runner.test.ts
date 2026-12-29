@@ -102,6 +102,18 @@ describe('buildBootstrapPRBody — what the PR claims', () => {
     expect(body).toContain('````\nboom\n```\n@org/team\n````\n');
   });
 
+  it.each(['setup-failed', 'setup-not-run', 'missing-session', undefined] as const)(
+    'keeps the name of a failing spec inert (%s)',
+    (kind) => {
+      const filename = 'a`\n@org/team.spec.ts';
+      const body = buildBootstrapPRBody(['Pay'], [pass], [{ ...fail, filename }], [], [], {
+        ...setup,
+        authBlocked: kind ? [{ filename, kind }] : [],
+      });
+      expect(body).toContain('- ``a` @org/team.spec.ts``\n');
+    }
+  );
+
   it('does not promise that later PRs maintain the suite', () => {
     const body = buildBootstrapPRBody(['Add a note'], [pass], [], [], [], setup);
     expect(body).not.toMatch(/keep this suite up to date/);
