@@ -476,7 +476,8 @@ export function buildBootstrapPRBody(
       '```yaml\n        env:\n          TEST_USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}\n          TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}\n```\n\n';
     body +=
       '4. Re-run the **GreenCI Bootstrap** workflow — a follow-up PR will include the authenticated journeys.\n\n';
-    body += 'Your credentials stay in your repo and your CI runner — they never touch GreenCI.\n\n';
+    body +=
+      'GreenCI does not send these two secrets by themselves, but the error output, page snapshots and traces of a failing test can contain what it typed. Use a password that you use nowhere else.\n\n';
   }
 
   if (otherFailed.length > 0) {

@@ -33456,8 +33456,7 @@ const safe_paths_1 = __nccwpck_require__(3);
  * Option B of the auth architecture (see greenci-internal/auth-testing-options.md):
  * when generated specs reference storageState, commit a ready-to-run
  * auth.setup.ts alongside them. The customer adds TEST_USER_EMAIL and
- * TEST_USER_PASSWORD as GitHub secrets and re-runs — credentials only ever
- * exist in their own CI environment.
+ * TEST_USER_PASSWORD as GitHub secrets and re-runs.
  */
 exports.STORAGE_STATE_PATH = 'playwright/.auth/user.json';
 exports.AUTH_SETUP_FILENAME = 'auth.setup.ts';
@@ -34264,7 +34263,8 @@ function buildBootstrapPRBody(journeys, passed, failed, healed, suspectedBugs, s
             '```yaml\n        env:\n          TEST_USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}\n          TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}\n```\n\n';
         body +=
             '4. Re-run the **GreenCI Bootstrap** workflow — a follow-up PR will include the authenticated journeys.\n\n';
-        body += 'Your credentials stay in your repo and your CI runner — they never touch GreenCI.\n\n';
+        body +=
+            'GreenCI does not send these two secrets by themselves, but the error output, page snapshots and traces of a failing test can contain what it typed. Use a password that you use nowhere else.\n\n';
     }
     if (otherFailed.length > 0) {
         body += '### Failing tests (see the workflow log)\n';
@@ -35763,6 +35763,162 @@ async function createBootstrapPR(token, owner, repo, files, prBody) {
     }
     core.info(`Opened bootstrap PR #${pr.number}: ${pr.html_url}`);
     return { prUrl: pr.html_url, committedFiles: files.map((f) => f.path) };
+}
+
+
+/***/ },
+
+/***/ 3057
+(__unused_webpack_module, exports) {
+
+"use strict";
+
+/**
+ * Playwright quotes what a test typed: in its call log, in a failed
+ * comparison, and as the value of a field in the page snapshot. That text goes
+ * into heal requests and pull request comments, so the test user's password is
+ * taken out first.
+ *
+ * Accepted limits:
+ * - A password that is not in TEST_USER_PASSWORD is only found in the page
+ *   snapshot, as the value of a field whose label contains "passw".
+ * - A password of only letters, or of fewer than 8 characters, is only
+ *   replaced as a word of its own: "test" stays in "latest", in file paths and
+ *   in an address without a host such as "/reset/test".
+ * - Such a word can also be one that the action or the model needs: with the
+ *   password "login" a redirect to /login is not seen as signed out.
+ * - A part of the password stays visible when the page or the test shortens or
+ *   changes it, for example after a maxlength. Such a part can be enough to
+ *   sign in. Hiding parts would also change ordinary text: "Password is
+ *   required" with the password "Password123!".
+ * - Its start before a cut stays when it has up to three characters. A run of
+ *   spaces, plus signs, apostrophes or backslashes counts as one.
+ * - A backslash directly before two or more apostrophes, plus signs or spaces
+ *   is missed where each of these is escaped too, as in a locator in the call log.
+ * - The Base64 of an HTTP sign-in is only recognised when it is not cut.
+ * - Up to three characters of it can stay in a locator that Playwright suggests.
+ * - A password of more than 1,000 characters is only replaced as it was typed.
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.hideTestPassword = hideTestPassword;
+exports.hidePasswordFields = hidePasswordFields;
+const HIDDEN = '***';
+const HTML = {
+    '&': '&amp;',
+    '"': '&quot;',
+    "'": '&#39;',
+    '<': '&lt;',
+    '>': '&gt;',
+};
+const literal = (text) => text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+/** An address inside an address has its percent signs encoded again. */
+const PERCENT = '%(?:25){0,3}';
+const BACKSLASH = `(?:\\\\|${PERCENT}5[Cc])`;
+/** A part of the password in every form Playwright and URLs write it. */
+function anyForm(part, i, parts) {
+    // Each level of quotes doubles a backslash. The last ones can belong to what follows.
+    if (part.startsWith('\\'))
+        return `${BACKSLASH}{${part.length},${4 * part.length + 3}}`;
+    const escapes = parts[i - 1]?.startsWith('\\') ? '' : `${BACKSLASH}{0,3}`;
+    const code = part.charCodeAt(0).toString(16).padStart(2, '0');
+    const hex = `\\\\{1,2}x${code}`;
+    if (/^[a-z0-9]$/i.test(part))
+        return `(?:${part}|${hex})`;
+    // Playwright shows a run of white space as one space, and a URL can have + for it.
+    if (i > 0 && /^[\s+]/.test(part))
+        return `(?:${escapes}[\\s+]|${PERCENT}(?:20|2[Bb])|\\\\{1,2}x20)+`;
+    const apostrophes = part[0] === "'";
+    const char = apostrophes ? "'" : part;
+    const percent = [...Buffer.from(char)]
+        .map((byte) => byte.toString(16).padStart(2, '0'))
+        .map((byte) => PERCENT + byte.replace(/[a-f]/g, (x) => `[${x}${x.toUpperCase()}]`))
+        .join('');
+    const html = HTML[char] ? `|${HTML[char]}` : '';
+    const form = `(?:${escapes}(?:${percent}|${literal(char)})|${hex}${html})`;
+    // YAML doubles an apostrophe.
+    return apostrophes ? `${form}{${part.length},${2 * part.length}}` : form;
+}
+/** Where Playwright cuts a long text, also in the middle of a character's form. */
+const CUT = `(?:${PERCENT}[0-9A-Fa-f]?|\\\\{1,3})?(?:…|\\.{3})`;
+/** The password, or the start of it before a cut. */
+function passwordPattern(password) {
+    if (password.length > 1000)
+        return literal(password);
+    const forms = (password.match(/^\+|[\s+]+|\\+|'+|[^\s\\'+]/gu) ?? []).map(anyForm);
+    const start = forms.splice(0, 4).join('');
+    return start + forms.reduceRight((rest, form) => `(?:${form}${rest}|${CUT})`, '');
+}
+/** What the action itself looks for in the output. */
+const MARKERS = /(^[ \t]*Error Context:.*$|\b(?:Error: )?No tests found\b|\bnet::ERR_\w+)/m;
+/** Can be the name and password of an HTTP sign-in, in Base64. */
+const BASIC = /\b(basic\s+)([\w+/-]+={0,2})/gi;
+function decodesTo(code, password) {
+    const decoded = Buffer.from(code, 'base64');
+    return ['utf8', 'latin1'].some((e) => decoded.includes(Buffer.from(password, e)));
+}
+/** The locator that Playwright suggests for an element can hold any piece of its text. */
+function sharesPiece(locator, password) {
+    // Quotes are escaped in it, and runs of white space are one space.
+    const [text, secret] = [locator, password].map((s) => s.replace(/[\\\s]/g, ''));
+    for (let i = 0; i + 4 <= secret.length; i++)
+        if (text.includes(secret.slice(i, i + 4)))
+            return true;
+    return false;
+}
+/** Replace the value of TEST_USER_PASSWORD in Playwright's output. Its colors and cursor moves go too. */
+function hideTestPassword(text, env = process.env) {
+    const password = env.TEST_USER_PASSWORD?.trim();
+    if (!password)
+        return text;
+    const isWord = /^[a-z]+$/i.test(password) || password.length < 8;
+    /** A word has none of these characters around it. */
+    const pattern = (before, after) => {
+        const start = `(?:(?<=\\\\[nrt]|${PERCENT}[0-9A-Fa-f]{2}|[(\\s]/)|(?<!${before}))`;
+        const found = passwordPattern(password);
+        return new RegExp(isWord ? `${start}${found}(?!${after})` : found, 'gu');
+    };
+    const inText = pattern('[\\w/-]|\\w\\.', '[\\w-]|\\.\\w|/(?![dgimsuvy]+(?![\\w/-]))\\w');
+    const inUrl = pattern('[\\p{L}\\p{N}]', '[\\p{L}\\p{N}]');
+    return (text
+        // They stand before a value, and in the middle of it where it differs.
+        // eslint-disable-next-line no-control-regex
+        .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+        .replace(BASIC, (match, start, code) => decodesTo(code, password) ? start + HIDDEN : match)
+        .split(MARKERS)
+        .map((part, i) => i % 2 === 1
+        ? part
+        : part
+            .replace(/(\bhttps?:\/\/[^/?#\s]+)([/?#]\S*)/g, (_, origin, rest) => origin + rest.replace(inUrl, HIDDEN))
+            .replace(inText, HIDDEN))
+        .join('')
+        .replace(/^(.*?) aka (.*)$/gm, (line, element, locator) => line.includes(HIDDEN) || sharesPiece(locator, password) ? `${element} aka ${HIDDEN}` : line));
+}
+/** Replace the values of password fields in Playwright's accessibility tree. */
+function hidePasswordFields(tree) {
+    let field = -1;
+    let hidden = false;
+    return tree
+        .split('\n')
+        .flatMap((line) => {
+        const indent = line.search(/\S/);
+        if (field >= 0 && indent > field) {
+            // Its content can be of any role; a property such as /placeholder is no value.
+            if (indent === field + 2 && /^\s*- \//.test(line))
+                return line;
+            const first = !hidden;
+            hidden = true;
+            return first ? `${' '.repeat(indent)}- text: ${HIDDEN}` : [];
+        }
+        field = -1;
+        // YAML puts the key in single quotes when the label contains ": ".
+        const [, key, label, value] = line.match(/^(\s*- '?(?:(?:text|search|combo|list)box|spinbutton|slider) "((?:[^"\\]|\\.)*)"[^:]*:)(.*)$/) ?? [];
+        if (!key || !/passw/i.test(label))
+            return line;
+        field = indent;
+        hidden = false;
+        return value.trim() ? `${key} ${HIDDEN}` : line;
+    })
+        .join('\n');
 }
 
 
@@ -40309,10 +40465,12 @@ const core = __importStar(__nccwpck_require__(7484));
 const exec = __importStar(__nccwpck_require__(5236));
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
+const string_decoder_1 = __nccwpck_require__(3193);
 const safe_paths_1 = __nccwpck_require__(3);
 const test_env_1 = __nccwpck_require__(925);
 const spec_traces_1 = __nccwpck_require__(4319);
 const text_1 = __nccwpck_require__(8992);
+const hide_password_1 = __nccwpck_require__(3057);
 const auth_scaffold_1 = __nccwpck_require__(7972);
 const unreachable_1 = __nccwpck_require__(5117);
 const playwright_config_1 = __nccwpck_require__(4707);
@@ -40544,6 +40702,8 @@ function ensurePlaywrightConfig(workDir, baseUrl, testDir, withAuthSetup = false
 async function runPlaywrightFile(filter, workDir, config, env = process.env, traced) {
     let stdout = '';
     let stderr = '';
+    // A character can be split between two chunks.
+    const [out, err] = [new string_decoder_1.StringDecoder(), new string_decoder_1.StringDecoder()];
     const overrideConfig = ensureBaseUrlOverride(workDir, config);
     const args = ['playwright', 'test', filter, `--reporter=${traced?.reporter ?? 'line'}`];
     if (overrideConfig)
@@ -40563,15 +40723,19 @@ async function runPlaywrightFile(filter, workDir, config, env = process.env, tra
             silent: true,
             listeners: {
                 stdout: (data) => {
-                    stdout += data.toString();
+                    stdout += out.write(data);
                 },
                 stderr: (data) => {
-                    stderr += data.toString();
+                    stderr += err.write(data);
                 },
             },
             ignoreReturnCode: true,
         });
-        return { exitCode, stdout, stderr };
+        return {
+            exitCode,
+            stdout: (0, hide_password_1.hideTestPassword)(stdout, env),
+            stderr: (0, hide_password_1.hideTestPassword)(stderr, env),
+        };
     }
     finally {
         traced?.done();
@@ -40839,7 +41003,8 @@ function lastNavigation(testSource) {
  * output model-written code can also print to, so only an error-context.md
  * inside the repo or this run's output folder is read. What leaves the runner is its snapshot section
  * and, when the test source shows one, the target of the test's last
- * page.goto before the failing line (see lastNavigation).
+ * page.goto before the failing line (see lastNavigation). Passwords are taken
+ * out of the snapshot, not out of what the test source says.
  * The result is at most MAX_PAGE_SNAPSHOT characters.
  */
 function readPageSnapshot(output, workDir, specFile, 
@@ -40878,12 +41043,12 @@ outputDir) {
         // the same test in chromium apart from the same test in firefox. Keyed by
         // name alone, one project's page silently replaced the other's.
         const folder = path.basename(path.dirname(file)).replace(/-retry\d+$/, '');
-        const name = info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder;
+        const name = (0, hide_password_1.hideTestPassword)(info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder);
         // a later retry replaces the earlier attempt's page
         byTest.set(`${name}\u0000${folder}`, {
             name,
             folder,
-            tree,
+            tree: (0, hide_password_1.hideTestPassword)((0, hide_password_1.hidePasswordFields)(tree)),
             navigation: lastNavigation(sections.get('Test source')),
         });
     }
