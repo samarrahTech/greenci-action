@@ -141,7 +141,7 @@ const folderForm = (text: string) =>
 /**
  * Take the password out of the names of result folders, where a test with the
  * password in its title puts it. Use it only after the paths in the output have
- * been read. Without `inPaths`, `text` is a folder name itself.
+ * been read. Without `inPaths`, `text` is a folder name or a path, and every match goes.
  */
 export function hidePasswordInFolders(
   text: string,

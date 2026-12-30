@@ -304,6 +304,15 @@ describe('ensureAuthSession', () => {
     });
   });
 
+  it('takes a password out of the folder names in the sign-in output', async () => {
+    await withCreds(async () => {
+      process.env.TEST_USER_PASSWORD = 'Correct7!Horse9';
+      execWithOutput(1, 'Error Context: test-results/in-Correct7-Horse9-setup/error-context.md');
+      const r = await ensureAuthSession('/work', mockConfig);
+      expect(r.output).toContain('test-results/in-***-setup/');
+    });
+  });
+
   const setupFilters = () => (exec.exec as jest.Mock).mock.calls.map((c) => c[1][2] as string);
 
   it('does not match an auth.setup.ts in another package of a monorepo', async () => {

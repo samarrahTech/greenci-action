@@ -35902,7 +35902,7 @@ text.replace(/[\x00-\x2C\x2E-\x2F\x3A-\x40\x5B-\x60\x7B-\x7F]+/g, '-');
 /**
  * Take the password out of the names of result folders, where a test with the
  * password in its title puts it. Use it only after the paths in the output have
- * been read. Without `inPaths`, `text` is a folder name itself.
+ * been read. Without `inPaths`, `text` is a folder name or a path, and every match goes.
  */
 function hidePasswordInFolders(text, env = process.env, inPaths = true) {
     const password = env.TEST_USER_PASSWORD?.trim();
