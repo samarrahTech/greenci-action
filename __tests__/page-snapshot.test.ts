@@ -455,7 +455,8 @@ describe('readPageSnapshot: project and navigation (GC-097, GC-098)', () => {
 
 describe('page snapshot of a failed expect() (GC-612)', () => {
   let work: string;
-  const error = '```\nError: expect(locator).toBeVisible() failed\n```';
+  const failed = (text: string) => `\`\`\`\nError: ${text}\n\`\`\``;
+  const error = failed('expect(locator).toBeVisible() failed\n\nError: element(s) not found');
   const yaml = (tree: string) => `\`\`\`yaml\n${tree}\n\`\`\``;
   const read = (body: string, password = 'S3cret!pass') => {
     fs.writeFileSync(path.join(work, 'error-context.md'), body);
@@ -489,6 +490,29 @@ describe('page snapshot of a failed expect() (GC-612)', () => {
     expect(read(['# Error details', error, yaml(tree)].join('\n\n'))).toBe(
       '- textbox "Password": ***\n- text: ***'
     );
+  });
+
+  it.each([
+    'expect(page).toHaveURL(expected) failed',
+    'expect(page).toHaveTitle(expected) failed',
+    'expect(locator).toBeVisible() failed\n\n      - unexpected value "hidden"',
+  ])('takes the tree of a whole page: %s', (text) => {
+    const body = ['# Error details', failed(text), yaml('- main:')];
+    expect(read(body.join('\n\n'))).toBe('- main:');
+  });
+
+  it.each([
+    [
+      'a tree of the matched element only',
+      [failed('expect(locator).toHaveText(expected) failed'), yaml('- heading "A"')],
+    ],
+    [
+      'a tree from a soft assertion before the final error',
+      [error, yaml('- button "Old"'), failed('locator.click: Timeout 500ms exceeded.')],
+    ],
+    ['a yaml fence inside an error message', [failed(`boom\n${yaml('retries: 1')}`)]],
+  ])('leaves out %s', (_, blocks) => {
+    expect(read(['# Error details', ...blocks].join('\n\n'))).toBeUndefined();
   });
 
   it('prefers the Page snapshot section', () => {

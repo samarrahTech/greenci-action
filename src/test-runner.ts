@@ -700,6 +700,7 @@ function lastNavigation(testSource: string | undefined): string | undefined {
  * spec does not get that spec's page in here. The printed paths come from
  * output model-written code can also print to, so only an error-context.md
  * inside the repo or this run's output folder is read. What leaves the runner is its snapshot section
+ * (or the tree that stands in for it, see assertionSnapshot)
  * and, when the test source shows one, the target of the test's last
  * page.goto before the failing line (see lastNavigation). Passwords are taken
  * out of the snapshot, not out of what the test source says.
@@ -784,12 +785,22 @@ export function readPageSnapshot(
 }
 
 /**
- * Recent Playwright writes no "Page snapshot" section for a failed expect():
- * the tree follows the error, in a yaml block of its own. With several soft
- * assertions the last block is the latest page.
+ * Recent Playwright writes no "Page snapshot" section for some failed expect()
+ * calls: a yaml tree follows the error instead. For a matcher that found its
+ * element, that tree is only the element, so it counts as the page only when
+ * no element was found, it was hidden, or the page itself was asserted on. A
+ * tree with another error after it is from an earlier soft assertion.
  */
 function assertionSnapshot(details: string | undefined): string | undefined {
-  return [...(details ?? '').matchAll(/^```yaml\n([\s\S]*?)^```$/gm)].pop()?.[1];
+  const text = details?.trimEnd() ?? '';
+  const start = text.lastIndexOf('\n```yaml\n');
+  if (start < 0 || !text.endsWith('\n```')) return undefined;
+  const tree = text.slice(start + '\n```yaml\n'.length, -'\n```'.length);
+  if (/^```/m.test(tree)) return undefined;
+  const before = text.slice(0, start);
+  const error = before.slice(before.lastIndexOf('```\nError: '));
+  const wholePage = /element\(s\) not found|unexpected value "hidden"|^Error: expect\(page\)\./m;
+  return wholePage.test(error) ? tree : undefined;
 }
 
 /**
