@@ -452,3 +452,56 @@ describe('readPageSnapshot: project and navigation (GC-097, GC-098)', () => {
     ).toBe('- heading "Home" [level=1]');
   });
 });
+
+describe('page snapshot of a failed expect() (GC-612)', () => {
+  let work: string;
+  const error = '```\nError: expect(locator).toBeVisible() failed\n```';
+  const yaml = (tree: string) => `\`\`\`yaml\n${tree}\n\`\`\``;
+  const read = (body: string, password = 'S3cret!pass') => {
+    fs.writeFileSync(path.join(work, 'error-context.md'), body);
+    process.env.TEST_USER_PASSWORD = password;
+    return readPageSnapshot('Error Context: error-context.md', work);
+  };
+  const saved = process.env.TEST_USER_PASSWORD;
+
+  beforeEach(() => {
+    work = fs.mkdtempSync(path.join(os.tmpdir(), 'expect-'));
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.TEST_USER_PASSWORD;
+    else process.env.TEST_USER_PASSWORD = saved;
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it('takes the last yaml block under the error details', () => {
+    const body = [
+      '# Error details',
+      error,
+      yaml('- button "First"'),
+      error,
+      yaml('- button "Last"'),
+    ];
+    expect(read(body.join('\n\n'))).toBe('- button "Last"');
+  });
+
+  it('hides passwords in it', () => {
+    const tree = '- textbox "Password": other\n- text: S3cret!pass';
+    expect(read(['# Error details', error, yaml(tree)].join('\n\n'))).toBe(
+      '- textbox "Password": ***\n- text: ***'
+    );
+  });
+
+  it('prefers the Page snapshot section', () => {
+    const body = [
+      '# Error details',
+      yaml('- button "Old"'),
+      '# Page snapshot',
+      yaml('- button "Page"'),
+    ];
+    expect(read(body.join('\n\n'))).toBe('- button "Page"');
+  });
+
+  it('gives nothing for an error without a tree', () => {
+    expect(read(['# Error details', error].join('\n\n'))).toBeUndefined();
+  });
+});

@@ -41058,8 +41058,7 @@ outputDir) {
         const location = info?.match(/^- Location:\s*(\S+?):\d+/m)?.[1];
         if (specFile && location && !sameSpec(workDir, location, specFile))
             continue;
-        const tree = sections
-            .get('Page snapshot')
+        const tree = (sections.get('Page snapshot') ?? assertionSnapshot(sections.get('Error details')))
             ?.replace(/^```\w*\s*$/gm, '')
             .trim();
         if (!tree)
@@ -41097,6 +41096,14 @@ outputDir) {
     const budget = Math.max(MIN_TREE_BUDGET, Math.floor((MAX_PAGE_SNAPSHOT - headers.join('').length - 2 * (entries.length - 1)) / entries.length));
     const blocks = entries.map((e, i) => headers[i] + fitSnapshot(e.tree, budget));
     return (0, text_1.cut)(blocks.join('\n\n'), MAX_PAGE_SNAPSHOT);
+}
+/**
+ * Recent Playwright writes no "Page snapshot" section for a failed expect():
+ * the tree follows the error, in a yaml block of its own. With several soft
+ * assertions the last block is the latest page.
+ */
+function assertionSnapshot(details) {
+    return [...(details ?? '').matchAll(/^```yaml\n([\s\S]*?)^```$/gm)].pop()?.[1];
 }
 /**
  * The spec Playwright reports is the one this run is for. Location is
