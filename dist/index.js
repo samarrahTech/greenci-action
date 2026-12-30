@@ -35781,7 +35781,8 @@ async function createBootstrapPR(token, owner, repo, files, prBody) {
  *
  * Accepted limits:
  * - A password that is not in TEST_USER_PASSWORD is only found in the page
- *   snapshot, as the value of a field whose label contains "passw".
+ *   snapshot, as the value of a field whose label says password in English,
+ *   German, French, Spanish or Portuguese.
  * - A password of only letters, or of fewer than 8 characters, is only
  *   replaced as a word of its own: "test" stays in "latest", in file paths and
  *   in an address without a host such as "/reset/test".
@@ -35801,6 +35802,7 @@ async function createBootstrapPR(token, owner, repo, files, prBody) {
  */
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.hideTestPassword = hideTestPassword;
+exports.hidePasswordInFolders = hidePasswordInFolders;
 exports.hidePasswordFields = hidePasswordFields;
 const HIDDEN = '***';
 const HTML = {
@@ -35893,6 +35895,29 @@ function hideTestPassword(text, env = process.env) {
         .join('')
         .replace(/^(.*?) aka (.*)$/gm, (line, element, locator) => line.includes(HIDDEN) || sharesPiece(locator, password) ? `${element} aka ${HIDDEN}` : line));
 }
+/** What Playwright makes of a text in the name of a result folder. */
+const folderForm = (text) => 
+// eslint-disable-next-line no-control-regex
+text.replace(/[\x00-\x2C\x2E-\x2F\x3A-\x40\x5B-\x60\x7B-\x7F]+/g, '-');
+/**
+ * Take the password out of the names of result folders, where a test with the
+ * password in its title puts it. Use it only after the paths in the output have
+ * been read. Without `inPaths`, `text` is a folder name or a path, and every match goes.
+ */
+function hidePasswordInFolders(text, env = process.env, inPaths = true) {
+    const password = env.TEST_USER_PASSWORD?.trim();
+    if (!password || /^[a-z]+$/i.test(password) || password.length < 8)
+        return text;
+    const form = folderForm(password);
+    if (form.replace(/-/g, '').length < 4)
+        return text;
+    // In output, only a part of a path that goes on after it.
+    return inPaths
+        ? text.replace(new RegExp(`${literal(form)}(?=[^\\s/\\\\]{0,300}[/\\\\])`, 'g'), HIDDEN)
+        : text.split(form).join(HIDDEN);
+}
+/** Field labels that mean "password". */
+const PASSWORD_LABEL = /passw|contrase[nñ]a|mot de passe|\bsenha|palavra[- ](?:passe|chave)|kennwort/i;
 /** Replace the values of password fields in Playwright's accessibility tree. */
 function hidePasswordFields(tree) {
     let field = -1;
@@ -35912,7 +35937,7 @@ function hidePasswordFields(tree) {
         field = -1;
         // YAML puts the key in single quotes when the label contains ": ".
         const [, key, label, value] = line.match(/^(\s*- '?(?:(?:text|search|combo|list)box|spinbutton|slider) "((?:[^"\\]|\\.)*)"[^:]*:)(.*)$/) ?? [];
-        if (!key || !/passw/i.test(label))
+        if (!key || !PASSWORD_LABEL.test(label.normalize('NFC')))
             return line;
         field = indent;
         hidden = false;
@@ -40809,7 +40834,7 @@ async function ensureAuthSession(workDir, config, env = process.env) {
     }
     core.info(`🔐 Signing in via ${auth_scaffold_1.AUTH_SETUP_FILENAME} so authenticated specs have a session...`);
     const { exitCode, stdout, stderr } = await runAuthSetup(workDir, config, env);
-    const output = [stdout, stderr].filter(Boolean).join('\n');
+    const output = (0, hide_password_1.hidePasswordInFolders)([stdout, stderr].filter(Boolean).join('\n'));
     if (exitCode !== 0) {
         if (exports.NO_TESTS_FOUND.test(output)) {
             core.warning(`⚠️ No Playwright project in this repo's config runs ${auth_scaffold_1.AUTH_SETUP_FILENAME} — authenticated specs cannot get a session (see PR instructions)`);
@@ -40859,7 +40884,7 @@ async function renewSession(workDir, config, session) {
             movedAside = true;
         }
         const run = await runAuthSetup(workDir, config);
-        output = [run.stdout, run.stderr].filter(Boolean).join('\n');
+        output = (0, hide_password_1.hidePasswordInFolders)([run.stdout, run.stderr].filter(Boolean).join('\n'));
         if (run.exitCode === 0 && fs.existsSync(sessionFile)) {
             try {
                 fs.rmSync(previous, { force: true });
@@ -41043,11 +41068,11 @@ outputDir) {
         // the same test in chromium apart from the same test in firefox. Keyed by
         // name alone, one project's page silently replaced the other's.
         const folder = path.basename(path.dirname(file)).replace(/-retry\d+$/, '');
-        const name = (0, hide_password_1.hideTestPassword)(info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder);
+        const name = (0, hide_password_1.hidePasswordInFolders)((0, hide_password_1.hideTestPassword)(info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder), process.env, false);
         // a later retry replaces the earlier attempt's page
         byTest.set(`${name}\u0000${folder}`, {
             name,
-            folder,
+            folder: (0, hide_password_1.hidePasswordInFolders)(folder, process.env, false),
             tree: (0, hide_password_1.hideTestPassword)((0, hide_password_1.hidePasswordFields)(tree)),
             navigation: lastNavigation(sections.get('Test source')),
         });
@@ -41170,23 +41195,31 @@ async function runSpec(test, filePath, config, workDir) {
         else {
             core.warning(`❌ ${test.filename} failed (${duration}ms)`);
             // Log stderr first (usually has the real error), then stdout
-            const errorOutput = [stderr, stdout].filter(Boolean).join('\n');
+            const errorOutput = (0, hide_password_1.hidePasswordInFolders)([stderr, stdout].filter(Boolean).join('\n'));
             const errorSnippet = errorOutput.substring(0, 800);
             if (errorSnippet) {
                 core.info(`   Error output:\n${errorSnippet}`);
             }
         }
-        if (passed)
-            return { filename: test.filename, passed, duration, stdout };
+        if (passed) {
+            return {
+                filename: test.filename,
+                passed,
+                duration,
+                stdout: (0, hide_password_1.hidePasswordInFolders)(stdout),
+            };
+        }
+        // Read before the folder names in the output are changed.
+        const pageSnapshot = config.sendPageSnapshot
+            ? readPageSnapshot(`${stdout}\n${stderr}`, workDir, path.relative(workDir, filePath), traced?.output)
+            : undefined;
         return {
             filename: test.filename,
             passed,
             duration,
-            error: stderr || stdout,
-            stdout,
-            pageSnapshot: config.sendPageSnapshot
-                ? readPageSnapshot(`${stdout}\n${stderr}`, workDir, path.relative(workDir, filePath), traced?.output)
-                : undefined,
+            error: (0, hide_password_1.hidePasswordInFolders)(stderr || stdout),
+            stdout: (0, hide_password_1.hidePasswordInFolders)(stdout),
+            pageSnapshot,
         };
     }
     catch (error) {
@@ -41353,6 +41386,7 @@ exports.uploadTraces = uploadTraces;
 const core = __importStar(__nccwpck_require__(7484));
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
+const hide_password_1 = __nccwpck_require__(3057);
 const MAX_TRACE_SIZE = 50 * 1024 * 1024; // keep in sync with greenci-api /v1/traces
 /** Per run. The API counts requests over one minute, so a wait of that length frees all of them. */
 const MAX_WAITS = 3;
@@ -41383,7 +41417,8 @@ sendPageSnapshot = true) {
     core.info(`📦 Uploading ${traceFiles.length} trace file(s) to GreenCI dashboard...`);
     let waits = 0;
     for (const [index, filePath] of traceFiles.entries()) {
-        const testFilename = path.relative(testResultsDir, filePath);
+        // A test with the password in its title puts it in the folder's name.
+        const testFilename = (0, hide_password_1.hidePasswordInFolders)(path.relative(testResultsDir, filePath), process.env, false);
         // A line break in a file name must not start a line of the log, where it could be a command.
         const label = testFilename.replace(/[\r\n]/g, ' ');
         try {
@@ -41427,7 +41462,7 @@ sendPageSnapshot = true) {
             }
         }
         catch (err) {
-            core.warning(`Trace upload error for ${label}: ${err instanceof Error ? err.message : err}`);
+            core.warning(`Trace upload error for ${label}: ${(0, hide_password_1.hidePasswordInFolders)(String(err instanceof Error ? err.message : err))}`);
         }
     }
 }

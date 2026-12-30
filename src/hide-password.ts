@@ -6,7 +6,8 @@
  *
  * Accepted limits:
  * - A password that is not in TEST_USER_PASSWORD is only found in the page
- *   snapshot, as the value of a field whose label contains "passw".
+ *   snapshot, as the value of a field whose label says password in English,
+ *   German, French, Spanish or Portuguese.
  * - A password of only letters, or of fewer than 8 characters, is only
  *   replaced as a word of its own: "test" stays in "latest", in file paths and
  *   in an address without a host such as "/reset/test".
@@ -132,6 +133,35 @@ export function hideTestPassword(text: string, env: NodeJS.ProcessEnv = process.
   );
 }
 
+/** What Playwright makes of a text in the name of a result folder. */
+const folderForm = (text: string) =>
+  // eslint-disable-next-line no-control-regex
+  text.replace(/[\x00-\x2C\x2E-\x2F\x3A-\x40\x5B-\x60\x7B-\x7F]+/g, '-');
+
+/**
+ * Take the password out of the names of result folders, where a test with the
+ * password in its title puts it. Use it only after the paths in the output have
+ * been read. Without `inPaths`, `text` is a folder name or a path, and every match goes.
+ */
+export function hidePasswordInFolders(
+  text: string,
+  env: NodeJS.ProcessEnv = process.env,
+  inPaths = true
+): string {
+  const password = env.TEST_USER_PASSWORD?.trim();
+  if (!password || /^[a-z]+$/i.test(password) || password.length < 8) return text;
+  const form = folderForm(password);
+  if (form.replace(/-/g, '').length < 4) return text;
+  // In output, only a part of a path that goes on after it.
+  return inPaths
+    ? text.replace(new RegExp(`${literal(form)}(?=[^\\s/\\\\]{0,300}[/\\\\])`, 'g'), HIDDEN)
+    : text.split(form).join(HIDDEN);
+}
+
+/** Field labels that mean "password". */
+const PASSWORD_LABEL =
+  /passw|contrase[nñ]a|mot de passe|\bsenha|palavra[- ](?:passe|chave)|kennwort/i;
+
 /** Replace the values of password fields in Playwright's accessibility tree. */
 export function hidePasswordFields(tree: string): string {
   let field = -1;
@@ -153,7 +183,7 @@ export function hidePasswordFields(tree: string): string {
         line.match(
           /^(\s*- '?(?:(?:text|search|combo|list)box|spinbutton|slider) "((?:[^"\\]|\\.)*)"[^:]*:)(.*)$/
         ) ?? [];
-      if (!key || !/passw/i.test(label)) return line;
+      if (!key || !PASSWORD_LABEL.test(label.normalize('NFC'))) return line;
       field = indent;
       hidden = false;
       return value.trim() ? `${key} ${HIDDEN}` : line;

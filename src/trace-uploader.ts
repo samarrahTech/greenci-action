@@ -1,6 +1,7 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
 import * as path from 'path';
+import { hidePasswordInFolders } from './hide-password';
 
 const MAX_TRACE_SIZE = 50 * 1024 * 1024; // keep in sync with greenci-api /v1/traces
 
@@ -46,7 +47,12 @@ export async function uploadTraces(
 
   let waits = 0;
   for (const [index, filePath] of traceFiles.entries()) {
-    const testFilename = path.relative(testResultsDir, filePath);
+    // A test with the password in its title puts it in the folder's name.
+    const testFilename = hidePasswordInFolders(
+      path.relative(testResultsDir, filePath),
+      process.env,
+      false
+    );
     // A line break in a file name must not start a line of the log, where it could be a command.
     const label = testFilename.replace(/[\r\n]/g, ' ');
     try {
@@ -93,7 +99,9 @@ export async function uploadTraces(
         core.info(`  ✅ Uploaded ${label}`);
       }
     } catch (err) {
-      core.warning(`Trace upload error for ${label}: ${err instanceof Error ? err.message : err}`);
+      core.warning(
+        `Trace upload error for ${label}: ${hidePasswordInFolders(String(err instanceof Error ? err.message : err))}`
+      );
     }
   }
 }

@@ -16,7 +16,7 @@ import type { RenamedTest } from './existing-tests';
 import { buildTestEnv } from './test-env';
 import { traceSignIn, traceSpec, type TracedRun } from './spec-traces';
 import { cut } from './text';
-import { hidePasswordFields, hideTestPassword } from './hide-password';
+import { hidePasswordFields, hidePasswordInFolders, hideTestPassword } from './hide-password';
 import {
   AUTH_SETUP_FILENAME,
   STORAGE_STATE_PATH,
@@ -447,7 +447,7 @@ export async function ensureAuthSession(
 
   core.info(`🔐 Signing in via ${AUTH_SETUP_FILENAME} so authenticated specs have a session...`);
   const { exitCode, stdout, stderr } = await runAuthSetup(workDir, config, env);
-  const output = [stdout, stderr].filter(Boolean).join('\n');
+  const output = hidePasswordInFolders([stdout, stderr].filter(Boolean).join('\n'));
 
   if (exitCode !== 0) {
     if (NO_TESTS_FOUND.test(output)) {
@@ -533,7 +533,7 @@ async function renewSession(
       movedAside = true;
     }
     const run = await runAuthSetup(workDir, config);
-    output = [run.stdout, run.stderr].filter(Boolean).join('\n');
+    output = hidePasswordInFolders([run.stdout, run.stderr].filter(Boolean).join('\n'));
     if (run.exitCode === 0 && fs.existsSync(sessionFile)) {
       try {
         fs.rmSync(previous, { force: true });
@@ -743,11 +743,15 @@ export function readPageSnapshot(
     // the same test in chromium apart from the same test in firefox. Keyed by
     // name alone, one project's page silently replaced the other's.
     const folder = path.basename(path.dirname(file)).replace(/-retry\d+$/, '');
-    const name = hideTestPassword(info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder);
+    const name = hidePasswordInFolders(
+      hideTestPassword(info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder),
+      process.env,
+      false
+    );
     // a later retry replaces the earlier attempt's page
     byTest.set(`${name}\u0000${folder}`, {
       name,
-      folder,
+      folder: hidePasswordInFolders(folder, process.env, false),
       tree: hideTestPassword(hidePasswordFields(tree)),
       navigation: lastNavigation(sections.get('Test source')),
     });
@@ -892,27 +896,36 @@ async function runSpec(
     } else {
       core.warning(`❌ ${test.filename} failed (${duration}ms)`);
       // Log stderr first (usually has the real error), then stdout
-      const errorOutput = [stderr, stdout].filter(Boolean).join('\n');
+      const errorOutput = hidePasswordInFolders([stderr, stdout].filter(Boolean).join('\n'));
       const errorSnippet = errorOutput.substring(0, 800);
       if (errorSnippet) {
         core.info(`   Error output:\n${errorSnippet}`);
       }
     }
-    if (passed) return { filename: test.filename, passed, duration, stdout };
+    if (passed) {
+      return {
+        filename: test.filename,
+        passed,
+        duration,
+        stdout: hidePasswordInFolders(stdout),
+      };
+    }
+    // Read before the folder names in the output are changed.
+    const pageSnapshot = config.sendPageSnapshot
+      ? readPageSnapshot(
+          `${stdout}\n${stderr}`,
+          workDir,
+          path.relative(workDir, filePath),
+          traced?.output
+        )
+      : undefined;
     return {
       filename: test.filename,
       passed,
       duration,
-      error: stderr || stdout,
-      stdout,
-      pageSnapshot: config.sendPageSnapshot
-        ? readPageSnapshot(
-            `${stdout}\n${stderr}`,
-            workDir,
-            path.relative(workDir, filePath),
-            traced?.output
-          )
-        : undefined,
+      error: hidePasswordInFolders(stderr || stdout),
+      stdout: hidePasswordInFolders(stdout),
+      pageSnapshot,
     };
   } catch (error) {
     const duration = Date.now() - startTime;

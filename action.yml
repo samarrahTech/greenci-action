@@ -30,7 +30,7 @@ inputs:
     required: false
     default: 'cypress/e2e'
   llm-provider:
-    description: "LLM provider: 'greenci' (hosted), or BYO-LLM 'anthropic' / 'openai' (your key via ANTHROPIC_API_KEY / OPENAI_API_KEY env — code never touches the GreenCI API). bedrock/azure-openai/ollama are on the roadmap and fail fast if selected."
+    description: "LLM provider: 'greenci' (hosted), or BYO-LLM 'anthropic' / 'openai' (your key via ANTHROPIC_API_KEY / OPENAI_API_KEY env — with api-key set, run results still go to the GreenCI API, and with project-id also traces). bedrock/azure-openai/ollama are on the roadmap and fail fast if selected."
     required: false
     default: 'greenci'
   llm-model:
