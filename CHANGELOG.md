@@ -2,6 +2,27 @@
 
 Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x release. Each section below is also the text of its GitHub Release. Releases before 1.6.0 are on the [Releases page](https://github.com/samarrahTech/greenci-action/releases).
 
+## v1.10.0
+
+### Changed (read before upgrading)
+- **On pull request runs that upload traces, `test-results` no longer holds the output of the specs GreenCI runs.** Playwright writes to the runner's temporary folder, whatever `outputDir` your config sets, and the folder is deleted at the end. A workflow step that keeps `test-results` finds nothing of these specs there.
+- **Hosted requests ignore `llm-model` and log a warning.** GreenCI chooses the model. The input still works with your own Anthropic or OpenAI key.
+- GreenCI no longer writes tests to a `test-dir` outside the checkout: it warns and skips them.
+- Only traces of failing and flaky tests are uploaded, not those of passing tests, and their names on the dashboard start with the spec file.
+- GreenCI updates only its own PR comment: one that starts with its marker and was written by the account of the token. Otherwise it posts a new one.
+
+### Fixed
+- **The test user's password is now filtered out of Playwright's output.** The value of `TEST_USER_PASSWORD` is replaced with `***` in the error output and page snapshots that go to heal requests, PR comments and logs. A password of only letters or under 8 characters is replaced only where it stands as a separate word, never in file paths or folder names. Your own test source is sent as written. In snapshots, fields labelled as a password (English, German, French, Spanish, Portuguese) lose their value. A part of the password can still show, for example after a `maxlength`, so use a dedicated test account. Traces are not filtered.
+- Traces are uploaded for each failing or flaky spec, not only the last one, within the size and rate limits, and an upload refused for too many requests is retried. Setup files, and Playwright projects that others depend on, send none.
+- The healer gets the page when an `expect()` fails because an element is missing or hidden, or on a page assertion. With recent Playwright it got none.
+- The config, sign-in setup and test files that GreenCI writes no longer follow a link out of the repository, and a commit holds the code GreenCI wrote.
+- Names, errors and explanations in reports are shown as plain text, so test or page text cannot add links, images or mentions. "Committed" is said only when the run committed something.
+- With your own key, a heal or migration answer is used only when it holds exactly one test file that keeps at least one of the original test names.
+- Every warning from the GreenCI API reaches the log.
+
+### Docs
+- With your own key, tests are generated and healed without the GreenCI API, but with `api-key` set, run results are still sent to it on pull request test runs, and with `project-id` also traces.
+
 ## v1.9.0
 
 ### Changed
