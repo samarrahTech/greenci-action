@@ -194,20 +194,27 @@ describe('hideTestPassword (GC-609)', () => {
     expect(hide(text, 'test')).toBe(text);
   });
 
-  it('hides the Base64 of an HTTP sign-in, and leaves other text after "basic"', () => {
-    const code = Buffer.from('u@x.co:S3cretPassw0rd').toString('base64');
-    const labels =
-      'Basic Options, Basic Overview, Basic Order, Basic Organization, basic information, Basic OpenID, Basic e2e/auth-Setup';
-    expect(hide(labels, 'S3cretPassw0rd')).toBe(labels);
-    expect(hide(`Basic ${code.slice(0, 18)}…`, 'S3cretPassw0rd')).toBe('Basic ***…');
-    for (const encoding of ['utf8', 'latin1'] as const)
-      for (const cut of [undefined, 20]) {
-        const own = Buffer.from('u@x.co:Pässw0rd-lång', encoding).toString('base64').slice(0, cut);
-        expect(hide(`Basic ${own}`, 'Pässw0rd-lång')).toBe('Basic ***');
-      }
-    expect(hide(`authorization: Basic ${code}\nUse basic authentication`, 'S3cretPassw0rd')).toBe(
-      'authorization: Basic ***\nUse basic authentication'
-    );
+  it.each([
+    ['u@x.co', 'S3cretPassw0rd', 'utf8'],
+    ['u@x.co', 'Pässw0rd-lång', 'utf8'],
+    ['u@x.co', 'Pässw0rd-lång', 'latin1'],
+    ['qa', 'demo1', 'utf8'],
+    ['a', 'b1', 'utf8'],
+    ['', 'test', 'utf8'],
+  ] as const)(
+    'hides the Base64 of an HTTP sign-in as "%s" with "%s" in %s',
+    (name, pw, encoding) => {
+      const code = Buffer.from(`${name}:${pw}`, encoding).toString('base64');
+      expect(hide(`authorization: Basic ${code}\n{"a":"basic ${code}"}`, pw)).toBe(
+        'authorization: Basic ***\n{"a":"basic ***"}'
+      );
+    }
+  );
+
+  it('leaves other text after "basic"', () => {
+    const text =
+      'Basic Options, Basic Order, basic authentication, Basic OpenID, Basic dTpvdGhlcg==';
+    expect(hide(text, 'S3cretPassw0rd')).toBe(text);
   });
 
   it('takes no long time on large output', () => {

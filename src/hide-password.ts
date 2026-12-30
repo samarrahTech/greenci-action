@@ -12,6 +12,7 @@
  *   in an address without a host such as "/reset/test".
  * - Such a word can also be one that the action or the model needs: with the
  *   password "login" a redirect to /login is not seen as signed out.
+ * - The Base64 of an HTTP sign-in is only recognised when it is not cut.
  * - Up to three characters of it can stay in a locator that Playwright suggests.
  * - A password of more than 1,000 characters is only replaced as it was typed.
  */
@@ -68,11 +69,12 @@ function passwordPattern(password: string): string {
 /** What the action itself looks for in the output. */
 const MARKERS = /(^[ \t]*Error Context:.*$|\b(?:Error: )?No tests found\b|\bnet::ERR_\w+)/m;
 
-/** Name and password of an HTTP sign-in, in Base64. Together they have at least 8 characters. */
-const BASIC = /\b(basic\s+)([\w+/-]{12,}={0,2})/gi;
-/** Not a word such as "Options", which is valid Base64 with a colon too. */
-const isSignIn = (code: string) =>
-  !/^(?:[A-Z]?[a-z]+|[A-Z]+)$/.test(code) && Buffer.from(code, 'base64').includes(':');
+/** Can be the name and password of an HTTP sign-in, in Base64. */
+const BASIC = /\b(basic\s+)([\w+/-]+={0,2})/gi;
+function decodesTo(code: string, password: string): boolean {
+  const decoded = Buffer.from(code, 'base64');
+  return (['utf8', 'latin1'] as const).some((e) => decoded.includes(Buffer.from(password, e)));
+}
 
 /** The locator that Playwright suggests for an element can hold any piece of its text. */
 function sharesPiece(locator: string, password: string): boolean {
@@ -102,7 +104,7 @@ export function hideTestPassword(text: string, env: NodeJS.ProcessEnv = process.
       // eslint-disable-next-line no-control-regex
       .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
       .replace(BASIC, (match, start: string, code: string) =>
-        isSignIn(code) ? start + HIDDEN : match
+        decodesTo(code, password) ? start + HIDDEN : match
       )
       .split(MARKERS)
       .map((part, i) =>
