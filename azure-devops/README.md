@@ -80,7 +80,7 @@ steps:
 | `testDir` | | `e2e` | Directory to save generated tests |
 | `mode` | | `generate` | `generate` or `migrate` (Cypress → Playwright) |
 | `provider` | | `greenci` | LLM provider (`greenci`, `openai`, `azure-openai`, `bedrock`, `ollama`) |
-| `model` | | — | Has no effect: this task sends every request to the GreenCI API, which runs on its own models |
+| `model` | | — | Has no effect: this task sends every request to the GreenCI API, which chooses the model |
 | `maxRetries` | | `2` | Max self-healing retries for failed tests |
 | `autoCommit` | | `true` | Auto-commit passing tests to the PR branch |
 | `greenCIApiUrl` | | `https://api.greenci.ai` | GreenCI API endpoint |

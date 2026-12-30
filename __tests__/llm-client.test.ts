@@ -521,6 +521,17 @@ describe('GreenCIClient', () => {
     });
   });
 
+  it('logs the warnings of a successful heal', async () => {
+    resetApiWarnings();
+    const test = { filename: 'e2e/a.spec.ts', code: 'x', description: 'd', confidence: 1 };
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ test, warnings: ['heal: unknown project'] }),
+    });
+    await client.healTest({ test, error: 'boom', attempt: 1, context: mockContext }, mockConfig);
+    expect(core.warning).toHaveBeenCalledWith('GreenCI API: heal: unknown project');
+  });
+
   describe('error answers', () => {
     const calls: [string, string, () => Promise<unknown>][] = [
       ['generate', 'test generation failed', () => client.generateTests(mockContext, mockConfig)],
@@ -588,6 +599,13 @@ describe('GreenCIClient', () => {
       await expect(client.generateTests(mockContext, mockConfig)).rejects.toThrow(
         `(HTTP 500): ${body.slice(0, 300)}. Check that`
       );
+    });
+
+    it('reads the warnings of a body at the size limit', async () => {
+      const rest = errorBody('LLM_ERROR', '').length;
+      answer(500, errorBody('LLM_ERROR', 'x'.repeat(MAX_ERROR_JSON - rest)));
+      await expect(client.generateTests(mockContext, mockConfig)).rejects.toThrow('HTTP 500');
+      expect(core.warning).toHaveBeenCalledWith('GreenCI API: model ignored');
     });
 
     it('does not parse a very large body', async () => {

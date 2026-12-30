@@ -34,7 +34,7 @@ inputs:
     required: false
     default: 'greenci'
   llm-model:
-    description: "LLM model to use with your own key (llm-provider 'anthropic' or 'openai'). Hosted requests run on GreenCI's own models: they ignore this input and log a warning."
+    description: "LLM model to use with your own key (llm-provider 'anthropic' or 'openai'). For hosted requests GreenCI chooses the model: they ignore this input and log a warning."
     required: false
     default: ''
   aws-region:
