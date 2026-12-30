@@ -2,6 +2,26 @@
 
 Customer-visible changes to greenci-action. Pin `@v1` to get the latest 1.x release. Each section below is also the text of its GitHub Release. Releases before 1.6.0 are on the [Releases page](https://github.com/samarrahTech/greenci-action/releases).
 
+## v1.10.0
+
+### Changed (read before upgrading)
+- **On pull request runs that upload traces, `test-results` no longer holds the output of the specs GreenCI runs.** Playwright writes to the runner's temporary folder, whatever `outputDir` your config sets, and the folder is deleted at the end. A workflow step that keeps `test-results` finds nothing of these specs there.
+- **Hosted requests ignore `llm-model` and log a warning.** GreenCI chooses the model. The input still works with your own Anthropic or OpenAI key.
+- A `test-dir` outside the checkout is refused.
+- GreenCI updates only its own PR comment: one that starts with its marker and was written by the account of the token. Otherwise it posts a new one.
+
+### Fixed
+- **The test user's password no longer goes out as written.** The value of `TEST_USER_PASSWORD` is replaced with `***` in heal requests, PR comments, logs, page snapshots and result folder names. In snapshots, fields labelled as a password (English, German, French, Spanish, Portuguese) lose their value. A part of the password can still show, for example after a `maxlength`, so use a dedicated test account. Traces are not filtered.
+- Traces of every failing or flaky spec are uploaded, not only the last one, and an upload refused for too many requests is retried. Traces of sign-in setup files are not sent.
+- The healer gets the page when an `expect()` fails because an element is missing or hidden, or on a page assertion. With recent Playwright it got none.
+- A link in a pull request can no longer make GreenCI write outside the repository or commit another file's content.
+- Names, errors and explanations in reports are shown as plain text, so test or page text cannot add links, images or mentions. "Committed" is said only when the run committed something.
+- With your own key, a heal or migration answer is used only when it holds exactly one test file that keeps the test names.
+- Every warning from the GreenCI API reaches the log.
+
+### Docs
+- With your own key, tests are generated and healed without the GreenCI API, but with `api-key` set, run results are still sent to it on pull request test runs, and with `project-id` also traces.
+
 ## v1.9.0
 
 ### Changed
