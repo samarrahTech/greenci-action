@@ -495,7 +495,8 @@ describe('page snapshot of a failed expect() (GC-612)', () => {
   it.each([
     'expect(page).toHaveURL(expected) failed',
     'expect(page).toHaveTitle(expected) failed',
-    'expect(locator).toBeVisible() failed\n\n      - unexpected value "hidden"',
+    'expect(locator).toBeVisible() failed\n\nExpected: visible\nReceived: hidden',
+    'lands on dashboard\n\nexpect(page).toHaveURL(expected) failed',
   ])('takes the tree of a whole page: %s', (text) => {
     const body = ['# Error details', failed(text), yaml('- main:')];
     expect(read(body.join('\n\n'))).toBe('- main:');
@@ -509,6 +510,15 @@ describe('page snapshot of a failed expect() (GC-612)', () => {
     [
       'a tree from a soft assertion before the final error',
       [error, yaml('- button "Old"'), failed('locator.click: Timeout 500ms exceeded.')],
+    ],
+    [
+      'the tree of an element whose received text is "hidden" or names no element',
+      [
+        failed(
+          'expect(locator).toHaveCSS(expected) failed\n\nReceived: "hidden"\n  - unexpected value "hidden"\n  - text: element(s) not found'
+        ),
+        yaml('- dialog "A"'),
+      ],
     ],
     ['a yaml fence inside an error message', [failed(`boom\n${yaml('retries: 1')}`)]],
   ])('leaves out %s', (_, blocks) => {

@@ -41103,7 +41103,8 @@ outputDir) {
  * calls: a yaml tree follows the error instead. For a matcher that found its
  * element, that tree is only the element, so it counts as the page only when
  * no element was found, it was hidden, or the page itself was asserted on. A
- * tree with another error after it is from an earlier soft assertion.
+ * tree with another error after it may be from an earlier soft assertion, so it
+ * is left out.
  */
 function assertionSnapshot(details) {
     const text = details?.trimEnd() ?? '';
@@ -41115,7 +41116,8 @@ function assertionSnapshot(details) {
         return undefined;
     const before = text.slice(0, start);
     const error = before.slice(before.lastIndexOf('```\nError: '));
-    const wholePage = /element\(s\) not found|unexpected value "hidden"|^Error: expect\(page\)\./m;
+    // Anchored, so that page text and received strings do not count.
+    const wholePage = /^Error: element\(s\) not found$|^Received: +hidden$|^(Error: )?expect\(page\)\./m;
     return wholePage.test(error) ? tree : undefined;
 }
 /**
