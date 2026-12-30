@@ -41027,6 +41027,7 @@ function lastNavigation(testSource) {
  * spec does not get that spec's page in here. The printed paths come from
  * output model-written code can also print to, so only an error-context.md
  * inside the repo or this run's output folder is read. What leaves the runner is its snapshot section
+ * (or the tree that stands in for it, see assertionSnapshot)
  * and, when the test source shows one, the target of the test's last
  * page.goto before the failing line (see lastNavigation). Passwords are taken
  * out of the snapshot, not out of what the test source says.
@@ -41058,8 +41059,7 @@ outputDir) {
         const location = info?.match(/^- Location:\s*(\S+?):\d+/m)?.[1];
         if (specFile && location && !sameSpec(workDir, location, specFile))
             continue;
-        const tree = sections
-            .get('Page snapshot')
+        const tree = (sections.get('Page snapshot') ?? assertionSnapshot(sections.get('Error details')))
             ?.replace(/^```\w*\s*$/gm, '')
             .trim();
         if (!tree)
@@ -41097,6 +41097,28 @@ outputDir) {
     const budget = Math.max(MIN_TREE_BUDGET, Math.floor((MAX_PAGE_SNAPSHOT - headers.join('').length - 2 * (entries.length - 1)) / entries.length));
     const blocks = entries.map((e, i) => headers[i] + fitSnapshot(e.tree, budget));
     return (0, text_1.cut)(blocks.join('\n\n'), MAX_PAGE_SNAPSHOT);
+}
+/**
+ * Recent Playwright writes no "Page snapshot" section for some failed expect()
+ * calls: a yaml tree follows the error instead. For a matcher that found its
+ * element, that tree is only the element, so it counts as the page only when
+ * no element was found, it was hidden, or the page itself was asserted on. A
+ * tree with another error after it may be from an earlier soft assertion, so it
+ * is left out.
+ */
+function assertionSnapshot(details) {
+    const text = details?.trimEnd() ?? '';
+    const start = text.lastIndexOf('\n```yaml\n');
+    if (start < 0 || !text.endsWith('\n```'))
+        return undefined;
+    const tree = text.slice(start + '\n```yaml\n'.length, -'\n```'.length);
+    if (/^```/m.test(tree))
+        return undefined;
+    const before = text.slice(0, start);
+    const error = before.slice(before.lastIndexOf('```\nError: '));
+    // Anchored, so that page text and received strings do not count.
+    const wholePage = /^Error: element\(s\) not found$|^Received: +hidden$|^(Error: )?expect\(page\)\./m;
+    return wholePage.test(error) ? tree : undefined;
 }
 /**
  * The spec Playwright reports is the one this run is for. Location is
