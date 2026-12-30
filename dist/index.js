@@ -33456,8 +33456,7 @@ const safe_paths_1 = __nccwpck_require__(3);
  * Option B of the auth architecture (see greenci-internal/auth-testing-options.md):
  * when generated specs reference storageState, commit a ready-to-run
  * auth.setup.ts alongside them. The customer adds TEST_USER_EMAIL and
- * TEST_USER_PASSWORD as GitHub secrets and re-runs — credentials only ever
- * exist in their own CI environment.
+ * TEST_USER_PASSWORD as GitHub secrets and re-runs.
  */
 exports.STORAGE_STATE_PATH = 'playwright/.auth/user.json';
 exports.AUTH_SETUP_FILENAME = 'auth.setup.ts';
@@ -34264,7 +34263,8 @@ function buildBootstrapPRBody(journeys, passed, failed, healed, suspectedBugs, s
             '```yaml\n        env:\n          TEST_USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}\n          TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}\n```\n\n';
         body +=
             '4. Re-run the **GreenCI Bootstrap** workflow — a follow-up PR will include the authenticated journeys.\n\n';
-        body += 'Your credentials stay in your repo and your CI runner — they never touch GreenCI.\n\n';
+        body +=
+            'GreenCI does not send these two secrets by themselves, but the error output, page snapshots and traces of a failing test can contain what it typed. Use a password that you use nowhere else.\n\n';
     }
     if (otherFailed.length > 0) {
         body += '### Failing tests (see the workflow log)\n';
