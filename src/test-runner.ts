@@ -2,6 +2,7 @@ import * as core from '@actions/core';
 import * as exec from '@actions/exec';
 import * as fs from 'fs';
 import * as path from 'path';
+import { StringDecoder } from 'string_decoder';
 import { ActionConfig, GeneratedTest, TestResult } from './types';
 import {
   resolveTestPath,
@@ -15,6 +16,7 @@ import type { RenamedTest } from './existing-tests';
 import { buildTestEnv } from './test-env';
 import { traceSignIn, traceSpec, type TracedRun } from './spec-traces';
 import { cut } from './text';
+import { hidePasswordFields, hideTestPassword } from './hide-password';
 import {
   AUTH_SETUP_FILENAME,
   STORAGE_STATE_PATH,
@@ -310,6 +312,8 @@ export async function runPlaywrightFile(
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   let stdout = '';
   let stderr = '';
+  // A character can be split between two chunks.
+  const [out, err] = [new StringDecoder(), new StringDecoder()];
   const overrideConfig = ensureBaseUrlOverride(workDir, config);
   const args = ['playwright', 'test', filter, `--reporter=${traced?.reporter ?? 'line'}`];
   if (overrideConfig) args.push(`--config=${overrideConfig}`);
@@ -327,15 +331,19 @@ export async function runPlaywrightFile(
       silent: true,
       listeners: {
         stdout: (data) => {
-          stdout += data.toString();
+          stdout += out.write(data);
         },
         stderr: (data) => {
-          stderr += data.toString();
+          stderr += err.write(data);
         },
       },
       ignoreReturnCode: true,
     });
-    return { exitCode, stdout, stderr };
+    return {
+      exitCode,
+      stdout: hideTestPassword(stdout, env),
+      stderr: hideTestPassword(stderr, env),
+    };
   } finally {
     traced?.done();
   }
@@ -693,7 +701,8 @@ function lastNavigation(testSource: string | undefined): string | undefined {
  * output model-written code can also print to, so only an error-context.md
  * inside the repo or this run's output folder is read. What leaves the runner is its snapshot section
  * and, when the test source shows one, the target of the test's last
- * page.goto before the failing line (see lastNavigation).
+ * page.goto before the failing line (see lastNavigation). Passwords are taken
+ * out of the snapshot, not out of what the test source says.
  * The result is at most MAX_PAGE_SNAPSHOT characters.
  */
 export function readPageSnapshot(
@@ -734,12 +743,12 @@ export function readPageSnapshot(
     // the same test in chromium apart from the same test in firefox. Keyed by
     // name alone, one project's page silently replaced the other's.
     const folder = path.basename(path.dirname(file)).replace(/-retry\d+$/, '');
-    const name = info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder;
+    const name = hideTestPassword(info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder);
     // a later retry replaces the earlier attempt's page
     byTest.set(`${name}\u0000${folder}`, {
       name,
       folder,
-      tree,
+      tree: hideTestPassword(hidePasswordFields(tree)),
       navigation: lastNavigation(sections.get('Test source')),
     });
   }

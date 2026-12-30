@@ -7,8 +7,7 @@ import { GeneratedTest } from './types';
  * Option B of the auth architecture (see greenci-internal/auth-testing-options.md):
  * when generated specs reference storageState, commit a ready-to-run
  * auth.setup.ts alongside them. The customer adds TEST_USER_EMAIL and
- * TEST_USER_PASSWORD as GitHub secrets and re-runs — credentials only ever
- * exist in their own CI environment.
+ * TEST_USER_PASSWORD as GitHub secrets and re-runs.
  */
 
 export const STORAGE_STATE_PATH = 'playwright/.auth/user.json';

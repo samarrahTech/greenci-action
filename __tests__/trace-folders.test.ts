@@ -313,6 +313,18 @@ describe('traces of a run with several specs (GC-595)', () => {
     expect(files()).toEqual([]);
   });
 
+  it('takes no trace that is a link to another file', async () => {
+    const secret = put('outside', 'secret');
+    playwright({});
+    atEnd = (dir) => {
+      const trace = path.join(dir, 'fails-chromium', 'trace.zip');
+      fs.rmSync(trace);
+      fs.symlinkSync(secret, trace);
+    };
+    await runTests([spec('a.spec.ts')], config, work);
+    expect(files()).toEqual([]);
+  });
+
   it('uploads nothing of a run without a report', async () => {
     playwright({});
     await runTests([spec('a.spec.ts')], config, work);
