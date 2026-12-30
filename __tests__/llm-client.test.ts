@@ -4,6 +4,7 @@ import {
   healDiff,
   logApiWarnings,
   MAX_API_WARNINGS,
+  MAX_ERROR_JSON,
   MAX_HEAL_DIFF,
   resetApiWarnings,
 } from '../src/llm-client';
@@ -508,6 +509,117 @@ describe('GreenCIClient', () => {
       await expect(client.migrateTest!('cy source', 'static code', mockConfig)).rejects.toThrow(
         'returned 429'
       );
+    });
+
+    it('logs the warnings the API returns', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({ code: 'refined code', warnings: ['migrate: model ignored'] }),
+      });
+      await client.migrateTest!('cy source', 'static code', mockConfig);
+      expect(core.warning).toHaveBeenCalledWith('GreenCI API: migrate: model ignored');
+    });
+  });
+
+  it('logs the warnings of a successful heal', async () => {
+    resetApiWarnings();
+    const test = { filename: 'e2e/a.spec.ts', code: 'x', description: 'd', confidence: 1 };
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ test, warnings: ['heal: unknown project'] }),
+    });
+    await client.healTest({ test, error: 'boom', attempt: 1, context: mockContext }, mockConfig);
+    expect(core.warning).toHaveBeenCalledWith('GreenCI API: heal: unknown project');
+  });
+
+  describe('error answers', () => {
+    const calls: [string, string, () => Promise<unknown>][] = [
+      ['generate', 'test generation failed', () => client.generateTests(mockContext, mockConfig)],
+      ['bootstrap', 'bootstrap failed', () => client.bootstrapTests!(['Sign in'], [], mockConfig)],
+      [
+        'heal',
+        'heal API returned 500',
+        () =>
+          client.healTest(
+            {
+              test: { filename: 'e2e/a.spec.ts', code: 'x', description: 'd', confidence: 1 },
+              error: 'boom',
+              attempt: 1,
+              context: mockContext,
+            },
+            mockConfig
+          ),
+      ],
+      ['migrate', 'migrate API returned 500', () => client.migrateTest!('cy', 'pw', mockConfig)],
+    ];
+    const answer = (status: number, body: string) =>
+      (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status, text: async () => body });
+    const errorBody = (code: string, message = 'm') =>
+      JSON.stringify({ error: { code, message }, warnings: ['model ignored'] });
+
+    beforeEach(() => resetApiWarnings());
+
+    it.each(calls)('%s logs the warnings and still throws', async (_name, message, call) => {
+      answer(500, errorBody('LLM_ERROR', 'x'.repeat(400)));
+      await expect(call()).rejects.toThrow(message);
+      expect(core.warning).toHaveBeenCalledTimes(1);
+      expect(core.warning).toHaveBeenCalledWith('GreenCI API: model ignored');
+    });
+
+    it.each(calls)('%s keeps its own error for a non-JSON body', async (_name, message, call) => {
+      answer(500, '<html>Bad Gateway</html>');
+      await expect(call()).rejects.toThrow(message);
+      expect(core.warning).not.toHaveBeenCalled();
+    });
+
+    it('logs nothing for an empty body', async () => {
+      answer(500, '');
+      await expect(client.generateTests(mockContext, mockConfig)).rejects.toThrow(
+        'test generation failed (HTTP 500)'
+      );
+      expect(core.warning).not.toHaveBeenCalled();
+    });
+
+    it('keeps the status in the error when the body cannot be read', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: false,
+        status: 500,
+        text: async () => {
+          throw new Error('terminated');
+        },
+      });
+      await expect(client.generateTests(mockContext, mockConfig)).rejects.toThrow(
+        'test generation failed (HTTP 500). '
+      );
+    });
+
+    it('puts at most 300 characters of the body in the error', async () => {
+      const body = errorBody('LLM_ERROR', 'x'.repeat(400));
+      answer(500, body);
+      await expect(client.generateTests(mockContext, mockConfig)).rejects.toThrow(
+        `(HTTP 500): ${body.slice(0, 300)}. Check that`
+      );
+    });
+
+    it('reads the warnings of a body at the size limit', async () => {
+      const rest = errorBody('LLM_ERROR', '').length;
+      answer(500, errorBody('LLM_ERROR', 'x'.repeat(MAX_ERROR_JSON - rest)));
+      await expect(client.generateTests(mockContext, mockConfig)).rejects.toThrow('HTTP 500');
+      expect(core.warning).toHaveBeenCalledWith('GreenCI API: model ignored');
+    });
+
+    it('does not parse a very large body', async () => {
+      answer(500, errorBody('LLM_ERROR', 'x'.repeat(MAX_ERROR_JSON)));
+      await expect(client.generateTests(mockContext, mockConfig)).rejects.toThrow('HTTP 500');
+      expect(core.warning).not.toHaveBeenCalled();
+    });
+
+    it('logs a warning once when the retry returns it again', async () => {
+      answer(502, errorBody('NO_TESTS_GENERATED'));
+      const result = await client.generateTests(mockContext, mockConfig);
+      expect(result.generationError).toContain('no usable test code');
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+      expect(core.warning).toHaveBeenCalledTimes(1);
     });
   });
 });

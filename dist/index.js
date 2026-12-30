@@ -36248,7 +36248,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.MAX_API_WARNINGS = exports.MAX_HEAL_DIFF = void 0;
+exports.MAX_ERROR_JSON = exports.MAX_API_WARNINGS = exports.MAX_HEAL_DIFF = void 0;
 exports.createLLMClient = createLLMClient;
 exports.healDiff = healDiff;
 exports.resetApiWarnings = resetApiWarnings;
@@ -36347,14 +36347,29 @@ function logApiWarnings(data) {
         core.warning(`GreenCI API: ${w.slice(0, 500)}`);
     }
 }
-/** Read an error body safely for diagnostics without throwing. */
+/** Longest error body parsed for warnings. The API's own error bodies are far smaller. */
+exports.MAX_ERROR_JSON = 100000;
+/**
+ * Log the warnings of an error answer and return the start of its body for
+ * diagnostics. Never throws, whatever the body is.
+ */
 async function readErrorBody(response) {
+    let body;
     try {
-        return (await response.text()).slice(0, 300);
+        body = await response.text();
     }
     catch {
         return '';
     }
+    if (body.length <= exports.MAX_ERROR_JSON) {
+        try {
+            logApiWarnings(JSON.parse(body));
+        }
+        catch {
+            // Not JSON, for example a proxy's HTML page: no warnings to log.
+        }
+    }
+    return body.slice(0, 300);
 }
 class GreenCIClient {
     async migrateTest(cypressSource, staticConversion, config) {
@@ -36372,9 +36387,12 @@ class GreenCIClient {
                 prompt: MIGRATION_PROMPT,
             }),
         });
-        if (!response.ok)
+        if (!response.ok) {
+            await readErrorBody(response);
             throw new Error(`GreenCI migrate API returned ${response.status}`);
+        }
         const data = (await response.json());
+        logApiWarnings(data);
         return data.code;
     }
     async generateTests(context, config) {
