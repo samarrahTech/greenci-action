@@ -35781,7 +35781,8 @@ async function createBootstrapPR(token, owner, repo, files, prBody) {
  *
  * Accepted limits:
  * - A password that is not in TEST_USER_PASSWORD is only found in the page
- *   snapshot, as the value of a field whose label contains "passw".
+ *   snapshot, as the value of a field whose label says password in English,
+ *   German, French, Spanish or Portuguese.
  * - A password of only letters, or of fewer than 8 characters, is only
  *   replaced as a word of its own: "test" stays in "latest", in file paths and
  *   in an address without a host such as "/reset/test".
@@ -35801,6 +35802,7 @@ async function createBootstrapPR(token, owner, repo, files, prBody) {
  */
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.hideTestPassword = hideTestPassword;
+exports.hidePasswordInFolders = hidePasswordInFolders;
 exports.hidePasswordFields = hidePasswordFields;
 const HIDDEN = '***';
 const HTML = {
@@ -35893,6 +35895,29 @@ function hideTestPassword(text, env = process.env) {
         .join('')
         .replace(/^(.*?) aka (.*)$/gm, (line, element, locator) => line.includes(HIDDEN) || sharesPiece(locator, password) ? `${element} aka ${HIDDEN}` : line));
 }
+/** What Playwright makes of a text in the name of a result folder. */
+const folderForm = (text) => 
+// eslint-disable-next-line no-control-regex
+text.replace(/[\x00-\x2C\x2E-\x2F\x3A-\x40\x5B-\x60\x7B-\x7F]+/g, '-');
+/**
+ * Take the password out of the names of result folders, where a test with the
+ * password in its title puts it. Use it only after the paths in the output have
+ * been read. Without `inPaths`, `text` is a folder name itself.
+ */
+function hidePasswordInFolders(text, env = process.env, inPaths = true) {
+    const password = env.TEST_USER_PASSWORD?.trim();
+    if (!password || /^[a-z]+$/i.test(password) || password.length < 8)
+        return text;
+    const form = folderForm(password);
+    if (form.replace(/-/g, '').length < 4)
+        return text;
+    // In output, only a part of a path that goes on after it.
+    return inPaths
+        ? text.replace(new RegExp(`${literal(form)}(?=[^\\s/\\\\]*[/\\\\])`, 'g'), HIDDEN)
+        : text.split(form).join(HIDDEN);
+}
+/** Field labels that mean "password". */
+const PASSWORD_LABEL = /passw|contrase[nñ]a|mot de passe|\bsenha|kennwort/i;
 /** Replace the values of password fields in Playwright's accessibility tree. */
 function hidePasswordFields(tree) {
     let field = -1;
@@ -35912,7 +35937,7 @@ function hidePasswordFields(tree) {
         field = -1;
         // YAML puts the key in single quotes when the label contains ": ".
         const [, key, label, value] = line.match(/^(\s*- '?(?:(?:text|search|combo|list)box|spinbutton|slider) "((?:[^"\\]|\\.)*)"[^:]*:)(.*)$/) ?? [];
-        if (!key || !/passw/i.test(label))
+        if (!key || !PASSWORD_LABEL.test(label.normalize('NFC')))
             return line;
         field = indent;
         hidden = false;
@@ -41043,11 +41068,11 @@ outputDir) {
         // the same test in chromium apart from the same test in firefox. Keyed by
         // name alone, one project's page silently replaced the other's.
         const folder = path.basename(path.dirname(file)).replace(/-retry\d+$/, '');
-        const name = (0, hide_password_1.hideTestPassword)(info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder);
+        const name = (0, hide_password_1.hidePasswordInFolders)((0, hide_password_1.hideTestPassword)(info?.match(/^- Name:\s*(.+)$/m)?.[1].trim() ?? folder), process.env, false);
         // a later retry replaces the earlier attempt's page
         byTest.set(`${name}\u0000${folder}`, {
             name,
-            folder,
+            folder: (0, hide_password_1.hidePasswordInFolders)(folder, process.env, false),
             tree: (0, hide_password_1.hideTestPassword)((0, hide_password_1.hidePasswordFields)(tree)),
             navigation: lastNavigation(sections.get('Test source')),
         });
@@ -41170,23 +41195,31 @@ async function runSpec(test, filePath, config, workDir) {
         else {
             core.warning(`❌ ${test.filename} failed (${duration}ms)`);
             // Log stderr first (usually has the real error), then stdout
-            const errorOutput = [stderr, stdout].filter(Boolean).join('\n');
+            const errorOutput = (0, hide_password_1.hidePasswordInFolders)([stderr, stdout].filter(Boolean).join('\n'));
             const errorSnippet = errorOutput.substring(0, 800);
             if (errorSnippet) {
                 core.info(`   Error output:\n${errorSnippet}`);
             }
         }
-        if (passed)
-            return { filename: test.filename, passed, duration, stdout };
+        if (passed) {
+            return {
+                filename: test.filename,
+                passed,
+                duration,
+                stdout: (0, hide_password_1.hidePasswordInFolders)(stdout),
+            };
+        }
+        // Read before the folder names in the output are changed.
+        const pageSnapshot = config.sendPageSnapshot
+            ? readPageSnapshot(`${stdout}\n${stderr}`, workDir, path.relative(workDir, filePath), traced?.output)
+            : undefined;
         return {
             filename: test.filename,
             passed,
             duration,
-            error: stderr || stdout,
-            stdout,
-            pageSnapshot: config.sendPageSnapshot
-                ? readPageSnapshot(`${stdout}\n${stderr}`, workDir, path.relative(workDir, filePath), traced?.output)
-                : undefined,
+            error: (0, hide_password_1.hidePasswordInFolders)(stderr || stdout),
+            stdout: (0, hide_password_1.hidePasswordInFolders)(stdout),
+            pageSnapshot,
         };
     }
     catch (error) {
