@@ -109,6 +109,24 @@ describe('hideTestPassword (GC-609)', () => {
       '<p>***</p> aka ***',
     ],
     [
+      'a piece with symbols in a suggested locator',
+      'k7#Q!$%-pa9Lmzz',
+      "<h1>A long…</h1> aka getByRole('heading', { name: 'A long k7#Q!$' })",
+      '<h1>A long…</h1> aka ***',
+    ],
+    [
+      'a middle or very short piece in a suggested locator',
+      '2024!Summer-x',
+      "<p>…</p> aka getByText('!Summe')\n<p>Is 2024!Summer-x</p> aka getByText('Is 202')",
+      '<p>…</p> aka ***\n<p>Is ***</p> aka ***',
+    ],
+    [
+      'a piece with fewer spaces in a suggested locator',
+      'ab  cd  ef-12',
+      "<p>…</p> aka getByText('ab cd')",
+      '<p>…</p> aka ***',
+    ],
+    [
       'an escaped piece in a suggested locator',
       "don't-9-ok!",
       "<p>…</p> aka getByText('I don\\'t')",
@@ -179,12 +197,14 @@ describe('hideTestPassword (GC-609)', () => {
   it('hides the Base64 of an HTTP sign-in, and leaves other text after "basic"', () => {
     const code = Buffer.from('u@x.co:S3cretPassw0rd').toString('base64');
     const labels =
-      'Basic Options, Basic Overview, Basic Order, Basic Organization, basic information';
+      'Basic Options, Basic Overview, Basic Order, Basic Organization, basic information, Basic OpenID, Basic e2e/auth-Setup';
     expect(hide(labels, 'S3cretPassw0rd')).toBe(labels);
     expect(hide(`Basic ${code.slice(0, 18)}…`, 'S3cretPassw0rd')).toBe('Basic ***…');
-    expect(hide(`Basic ${Buffer.from('é:Pässw0rd').toString('base64')}`, 'Pässw0rd')).toBe(
-      'Basic ***'
-    );
+    for (const encoding of ['utf8', 'latin1'] as const)
+      for (const cut of [undefined, 20]) {
+        const own = Buffer.from('u@x.co:Pässw0rd-lång', encoding).toString('base64').slice(0, cut);
+        expect(hide(`Basic ${own}`, 'Pässw0rd-lång')).toBe('Basic ***');
+      }
     expect(hide(`authorization: Basic ${code}\nUse basic authentication`, 'S3cretPassw0rd')).toBe(
       'authorization: Basic ***\nUse basic authentication'
     );

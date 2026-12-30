@@ -12,6 +12,7 @@
  *   in an address without a host such as "/reset/test".
  * - Such a word can also be one that the action or the model needs: with the
  *   password "login" a redirect to /login is not seen as signed out.
+ * - Up to three characters of it can stay in a locator that Playwright suggests.
  * - A password of more than 1,000 characters is only replaced as it was typed.
  */
 
@@ -67,18 +68,19 @@ function passwordPattern(password: string): string {
 /** What the action itself looks for in the output. */
 const MARKERS = /(^[ \t]*Error Context:.*$|\b(?:Error: )?No tests found\b|\bnet::ERR_\w+)/m;
 
-/** Name and password of an HTTP sign-in, in Base64. */
-const BASIC = /\b(basic\s+)([\w+/-]{4,}={0,2})/gi;
-/** Not a word such as "Options", which is valid Base64 too. */
-const isSignIn = (decoded: Buffer, password: string) =>
-  decoded.includes(password) || /^[ -~]*:[ -~]*$/.test(decoded.toString('latin1'));
+/** Name and password of an HTTP sign-in, in Base64. Together they have at least 8 characters. */
+const BASIC = /\b(basic\s+)([\w+/-]{12,}={0,2})/gi;
+/** Not a word such as "Options", which is valid Base64 with a colon too. */
+const isSignIn = (code: string) =>
+  !/^(?:[A-Z]?[a-z]+|[A-Z]+)$/.test(code) && Buffer.from(code, 'base64').includes(':');
 
 /** The locator that Playwright suggests for an element can hold any piece of its text. */
 function sharesPiece(locator: string, password: string): boolean {
-  const [text, secret] = [locator, password].map((s) => s.replace(/[^\p{L}\p{N}]/gu, ''));
-  return [...secret].some(
-    (_, i) => i + 4 <= secret.length && text.includes(secret.slice(i, i + 4))
-  );
+  // Quotes are escaped in it, and runs of white space are one space.
+  const [text, secret] = [locator, password].map((s) => s.replace(/[\\\s]/g, ''));
+  for (let i = 0; i + 4 <= secret.length; i++)
+    if (text.includes(secret.slice(i, i + 4))) return true;
+  return false;
 }
 
 /** Replace the value of TEST_USER_PASSWORD in Playwright's output. Its colors and cursor moves go too. */
@@ -100,7 +102,7 @@ export function hideTestPassword(text: string, env: NodeJS.ProcessEnv = process.
       // eslint-disable-next-line no-control-regex
       .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
       .replace(BASIC, (match, start: string, code: string) =>
-        isSignIn(Buffer.from(code, 'base64'), password) ? start + HIDDEN : match
+        isSignIn(code) ? start + HIDDEN : match
       )
       .split(MARKERS)
       .map((part, i) =>
