@@ -388,14 +388,20 @@ describe('a failing spec that typed the password (GC-609)', () => {
 });
 
 describe('password fields with labels in other languages (GC-622)', () => {
-  it.each(['Contraseña', 'Contrasen\u0303a', 'Mot de passe', 'Senha', 'Kennwort', 'Passwort'])(
-    'hides the value of %j',
-    (label) => {
-      expect(hidePasswordFields(`- textbox "${label}" [ref=e3]: geheim`)).toBe(
-        `- textbox "${label}" [ref=e3]: ***`
-      );
-    }
-  );
+  it.each([
+    'Contraseña',
+    'Contrasen\u0303a',
+    'Mot de passe',
+    'Senha',
+    'Kennwort',
+    'Passwort',
+    'Palavra-passe',
+    'Contrasena',
+  ])('hides the value of %j', (label) => {
+    expect(hidePasswordFields(`- textbox "${label}" [ref=e3]: geheim`)).toBe(
+      `- textbox "${label}" [ref=e3]: ***`
+    );
+  });
 
   it('leaves other fields alone', () => {
     const tree = '- textbox "Resenha": boa';
@@ -434,5 +440,22 @@ describe('hidePasswordInFolders (GC-615)', () => {
   it.each(['', 'password', 'ab!1', '!!!!!!!!!'])('changes no path for the password %j', (p) => {
     const out = 'test-results/password-ab-1-x/error-context.md';
     expect(hidePasswordInFolders(out, env(p))).toBe(out);
+  });
+});
+
+describe('hidePasswordInFolders edges (GC-615)', () => {
+  const env = { TEST_USER_PASSWORD: ' Correct7!Horse9 ' };
+
+  it('handles spaces around the password, Windows paths and repeats', () => {
+    const out = hidePasswordInFolders(
+      'test-results\\a-Correct7-Horse9-Correct7-Horse9\\error-context.md',
+      env
+    );
+    expect(out).toBe('test-results\\a-***-***\\error-context.md');
+  });
+
+  it('leaves a short mixed password', () => {
+    const out = 'x/ab1!cd2-y/error-context.md';
+    expect(hidePasswordInFolders(out, { TEST_USER_PASSWORD: 'ab1!cd2' })).toBe(out);
   });
 });

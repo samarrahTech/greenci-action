@@ -35913,11 +35913,11 @@ function hidePasswordInFolders(text, env = process.env, inPaths = true) {
         return text;
     // In output, only a part of a path that goes on after it.
     return inPaths
-        ? text.replace(new RegExp(`${literal(form)}(?=[^\\s/\\\\]*[/\\\\])`, 'g'), HIDDEN)
+        ? text.replace(new RegExp(`${literal(form)}(?=[^\\s/\\\\]{0,300}[/\\\\])`, 'g'), HIDDEN)
         : text.split(form).join(HIDDEN);
 }
 /** Field labels that mean "password". */
-const PASSWORD_LABEL = /passw|contrase[nñ]a|mot de passe|\bsenha|kennwort/i;
+const PASSWORD_LABEL = /passw|contrase[nñ]a|mot de passe|\bsenha|palavra[- ](?:passe|chave)|kennwort/i;
 /** Replace the values of password fields in Playwright's accessibility tree. */
 function hidePasswordFields(tree) {
     let field = -1;
@@ -40834,7 +40834,7 @@ async function ensureAuthSession(workDir, config, env = process.env) {
     }
     core.info(`🔐 Signing in via ${auth_scaffold_1.AUTH_SETUP_FILENAME} so authenticated specs have a session...`);
     const { exitCode, stdout, stderr } = await runAuthSetup(workDir, config, env);
-    const output = [stdout, stderr].filter(Boolean).join('\n');
+    const output = (0, hide_password_1.hidePasswordInFolders)([stdout, stderr].filter(Boolean).join('\n'));
     if (exitCode !== 0) {
         if (exports.NO_TESTS_FOUND.test(output)) {
             core.warning(`⚠️ No Playwright project in this repo's config runs ${auth_scaffold_1.AUTH_SETUP_FILENAME} — authenticated specs cannot get a session (see PR instructions)`);
@@ -40884,7 +40884,7 @@ async function renewSession(workDir, config, session) {
             movedAside = true;
         }
         const run = await runAuthSetup(workDir, config);
-        output = [run.stdout, run.stderr].filter(Boolean).join('\n');
+        output = (0, hide_password_1.hidePasswordInFolders)([run.stdout, run.stderr].filter(Boolean).join('\n'));
         if (run.exitCode === 0 && fs.existsSync(sessionFile)) {
             try {
                 fs.rmSync(previous, { force: true });
@@ -41386,6 +41386,7 @@ exports.uploadTraces = uploadTraces;
 const core = __importStar(__nccwpck_require__(7484));
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
+const hide_password_1 = __nccwpck_require__(3057);
 const MAX_TRACE_SIZE = 50 * 1024 * 1024; // keep in sync with greenci-api /v1/traces
 /** Per run. The API counts requests over one minute, so a wait of that length frees all of them. */
 const MAX_WAITS = 3;
@@ -41416,7 +41417,8 @@ sendPageSnapshot = true) {
     core.info(`📦 Uploading ${traceFiles.length} trace file(s) to GreenCI dashboard...`);
     let waits = 0;
     for (const [index, filePath] of traceFiles.entries()) {
-        const testFilename = path.relative(testResultsDir, filePath);
+        // A test with the password in its title puts it in the folder's name.
+        const testFilename = (0, hide_password_1.hidePasswordInFolders)(path.relative(testResultsDir, filePath), process.env, false);
         // A line break in a file name must not start a line of the log, where it could be a command.
         const label = testFilename.replace(/[\r\n]/g, ' ');
         try {
@@ -41460,7 +41462,7 @@ sendPageSnapshot = true) {
             }
         }
         catch (err) {
-            core.warning(`Trace upload error for ${label}: ${err instanceof Error ? err.message : err}`);
+            core.warning(`Trace upload error for ${label}: ${(0, hide_password_1.hidePasswordInFolders)(String(err instanceof Error ? err.message : err))}`);
         }
     }
 }

@@ -154,12 +154,13 @@ export function hidePasswordInFolders(
   if (form.replace(/-/g, '').length < 4) return text;
   // In output, only a part of a path that goes on after it.
   return inPaths
-    ? text.replace(new RegExp(`${literal(form)}(?=[^\\s/\\\\]*[/\\\\])`, 'g'), HIDDEN)
+    ? text.replace(new RegExp(`${literal(form)}(?=[^\\s/\\\\]{0,300}[/\\\\])`, 'g'), HIDDEN)
     : text.split(form).join(HIDDEN);
 }
 
 /** Field labels that mean "password". */
-const PASSWORD_LABEL = /passw|contrase[nñ]a|mot de passe|\bsenha|kennwort/i;
+const PASSWORD_LABEL =
+  /passw|contrase[nñ]a|mot de passe|\bsenha|palavra[- ](?:passe|chave)|kennwort/i;
 
 /** Replace the values of password fields in Playwright's accessibility tree. */
 export function hidePasswordFields(tree: string): string {

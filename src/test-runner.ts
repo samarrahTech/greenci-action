@@ -447,7 +447,7 @@ export async function ensureAuthSession(
 
   core.info(`🔐 Signing in via ${AUTH_SETUP_FILENAME} so authenticated specs have a session...`);
   const { exitCode, stdout, stderr } = await runAuthSetup(workDir, config, env);
-  const output = [stdout, stderr].filter(Boolean).join('\n');
+  const output = hidePasswordInFolders([stdout, stderr].filter(Boolean).join('\n'));
 
   if (exitCode !== 0) {
     if (NO_TESTS_FOUND.test(output)) {
@@ -533,7 +533,7 @@ async function renewSession(
       movedAside = true;
     }
     const run = await runAuthSetup(workDir, config);
-    output = [run.stdout, run.stderr].filter(Boolean).join('\n');
+    output = hidePasswordInFolders([run.stdout, run.stderr].filter(Boolean).join('\n'));
     if (run.exitCode === 0 && fs.existsSync(sessionFile)) {
       try {
         fs.rmSync(previous, { force: true });
