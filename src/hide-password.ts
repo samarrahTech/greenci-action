@@ -12,6 +12,10 @@
  *   in an address without a host such as "/reset/test".
  * - Such a word can also be one that the action or the model needs: with the
  *   password "login" a redirect to /login is not seen as signed out.
+ * - When the page has only a part of it, for example after a maxlength, the
+ *   part goes when it is a value of its own and more than half of the
+ *   password. One of only letters can be a label, so it only goes as the
+ *   received value of a comparison.
  * - The Base64 of an HTTP sign-in is only recognised when it is not cut.
  * - Up to three characters of it can stay in a locator that Playwright suggests.
  * - A password of more than 1,000 characters is only replaced as it was typed.
@@ -76,13 +80,32 @@ function decodesTo(code: string, password: string): boolean {
   return (['utf8', 'latin1'] as const).some((e) => decoded.includes(Buffer.from(password, e)));
 }
 
+/** Without what differs between quoted and plain text: escapes, and runs of white space. */
+const bare = (text: string) => text.replace(/[\\\s]/g, '');
+
 /** The locator that Playwright suggests for an element can hold any piece of its text. */
 function sharesPiece(locator: string, password: string): boolean {
-  // Quotes are escaped in it, and runs of white space are one space.
-  const [text, secret] = [locator, password].map((s) => s.replace(/[\\\s]/g, ''));
+  const [text, secret] = [bare(locator), bare(password)];
   for (let i = 0; i + 4 <= secret.length; i++)
     if (text.includes(secret.slice(i, i + 4))) return true;
   return false;
+}
+
+/** Hide the value at the end of a line when it is a part of the password. */
+function hidePart(line: string, password: string): string {
+  const secret = bare(password);
+  const end = line.length - (line.match(/(?:<\/[\w-]+>|"\s*\/?>|"?,?)$/)?.[0].length ?? 0);
+  const received = /\bReceived(?: string)?:|unexpected value/.test(line);
+  for (const { 0: opener, index } of line.matchAll(/: |[>"]/g)) {
+    const start = index + opener.length;
+    // Escapes at most double it.
+    if (end - start > 2 * password.length) continue;
+    const value = bare(line.slice(start, end));
+    if (value.length < 4 || value.length * 2 <= secret.length || !secret.includes(value)) continue;
+    if (received || !/^[a-z]+$/i.test(value))
+      return line.slice(0, start) + HIDDEN + line.slice(end);
+  }
+  return line;
 }
 
 /** Replace the value of TEST_USER_PASSWORD in Playwright's output. Its colors and cursor moves go too. */
@@ -121,6 +144,7 @@ export function hideTestPassword(text: string, env: NodeJS.ProcessEnv = process.
       .replace(/^(.*?) aka (.*)$/gm, (line, element: string, locator: string) =>
         line.includes(HIDDEN) || sharesPiece(locator, password) ? `${element} aka ${HIDDEN}` : line
       )
+      .replace(/^.+$/gm, (line) => hidePart(line, password))
   );
 }
 

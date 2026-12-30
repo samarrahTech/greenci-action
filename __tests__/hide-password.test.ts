@@ -211,6 +211,35 @@ describe('hideTestPassword (GC-609)', () => {
     }
   );
 
+  it.each([
+    ['Received: "S3cretPa"', 'Received: "***"'],
+    ['Received string:    "cretPassw0rd!"', 'Received string:    "***"'],
+    ['  - unexpected value "S3cretPa"', '  - unexpected value "***"'],
+    ['resolved to <input value="S3cretPa"/>', 'resolved to <input value="***"/>'],
+    ['resolved to <p id="a">S3cretPa</p>', 'resolved to <p id="a">***</p>'],
+    ['+   "p": "S3cretPa",', '+   "p": "***",'],
+    ['- textbox [active] [ref=e2]: S3cretPa', '- textbox [active] [ref=e2]: ***'],
+    ['- text: "S3cretPa"', '- text: "***"'],
+    ['Received: "S3cretP"', 'Received: "S3cretP"'],
+    ['Received: "S3cretPa9"', 'Received: "S3cretPa9"'],
+    ['at S3cretPa', 'at S3cretPa'],
+  ])('hides a part of it that is a value: %s', (line, expected) => {
+    expect(hide(`a\n${line}\nb`, 'S3cretPassw0rd!')).toBe(`a\n${expected}\nb`);
+  });
+
+  it('hides a part with escapes, and no label', () => {
+    expect(hide('Received: "k\\"7#Q!\\\\"', 'k"7#Q!\\$pa')).toBe('Received: "***"');
+    const label = '- text: Password\n<label>Password</label>\nReceived: "123!"\nReceived: ""';
+    expect(hide(label, 'Password123!')).toBe(label);
+    expect(hide('Received: "Password"', 'Password123!')).toBe('Received: "***"');
+    expect(hide('Received: "abc"', 'abcd1')).toBe('Received: "abc"');
+    expect(hide('Received: "ab12"', 'ab12cd34')).toBe('Received: "ab12"');
+    for (const start of ['Received string:  ', '- unexpected value '])
+      expect(hide(`${start}"Password"`, 'Password123!')).toBe(`${start}"***"`);
+    const escaped = JSON.stringify('k"7#Q!\\$p');
+    expect(hide(`Received: ${escaped}`, 'k"7#Q!\\$pa')).toBe('Received: "***"');
+  });
+
   it('leaves other text after "basic"', () => {
     const text =
       'Basic Options, Basic Order, basic authentication, Basic OpenID, Basic dTpvdGhlcg==';
@@ -218,7 +247,7 @@ describe('hideTestPassword (GC-609)', () => {
   });
 
   it('takes no long time on large output', () => {
-    const text = `${'\\'.repeat(2e5)}${'\r'.repeat(2e5)}${"'".repeat(2e5)}${' '.repeat(2e5)}${'\\ '.repeat(60)}${'a b+ '.repeat(1e5)}`;
+    const text = `${'\\'.repeat(2e5)}${'\r'.repeat(2e5)}${"'".repeat(2e5)}${' '.repeat(2e5)}${'\\ '.repeat(60)}${'a b+ '.repeat(1e5)}${'"a>'.repeat(1e5)}`;
     const started = Date.now();
     for (const pw of [
       '\\'.repeat(60) + 'x',
