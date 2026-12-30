@@ -132,6 +132,13 @@ describe('hideTestPassword (GC-609)', () => {
       "<p>…</p> aka getByText('I don\\'t')",
       '<p>…</p> aka ***',
     ],
+    [
+      'a piece in a suggested locator that differs in escapes and spaces',
+      'Correct7"\\Horse  Bat9',
+      `<p>…</p> aka getByText('7"\\\\Ho')\n<p>…</p> aka getByText('se Ba')`,
+      '<p>…</p> aka ***\n<p>…</p> aka ***',
+    ],
+    ['escapes after a backslash', "x.aC2\\''+-9", "'x.aC2\\\\\\'\\'+-9'", "'***'"],
     ['plus and spaces at the start', '+  ab1', 'fill("+ ab1")', 'fill("***")'],
     ['plus at the start', '+ab1', 'x +ab1 %2Bab1', 'x *** ***'],
     ['only apostrophes', "''''x", `${"'".repeat(100)} ${"'".repeat(8)}x`, `${"'".repeat(100)} ***`],
@@ -212,32 +219,56 @@ describe('hideTestPassword (GC-609)', () => {
   );
 
   it.each([
-    ['Received: "S3cretPa"', 'Received: "***"'],
-    ['Received string:    "cretPassw0rd!"', 'Received string:    "***"'],
-    ['  - unexpected value "S3cretPa"', '  - unexpected value "***"'],
-    ['resolved to <input value="S3cretPa"/>', 'resolved to <input value="***"/>'],
-    ['resolved to <p id="a">S3cretPa</p>', 'resolved to <p id="a">***</p>'],
-    ['+   "p": "S3cretPa",', '+   "p": "***",'],
-    ['- textbox [active] [ref=e2]: S3cretPa', '- textbox [active] [ref=e2]: ***'],
-    ['- text: "S3cretPa"', '- text: "***"'],
-    ['Received: "S3cretP"', 'Received: "S3cretP"'],
-    ['Received: "S3cretPa9"', 'Received: "S3cretPa9"'],
-    ['at S3cretPa', 'at S3cretPa'],
-  ])('hides a part of it that is a value: %s', (line, expected) => {
-    expect(hide(`a\n${line}\nb`, 'S3cretPassw0rd!')).toBe(`a\n${expected}\nb`);
+    ['Received: "Correct7!H"', 'Received: "***"'],
+    ['Received string:    "ct7!Horse9"', 'Received string:    "***"'],
+    ['Received array: ["Correct7!H"]', 'Received array: ["***"]'],
+    ['  - unexpected value "Correct7Horse9"', '  - unexpected value "***Horse9"'],
+    [
+      '<input value="Correct7!H" placeholder="Password"/>',
+      '<input value="***" placeholder="Password"/>',
+    ],
+    ['2) <p>Correct7!H</p> aka getByRole("x")', '2) <p>***</p> aka ***'],
+    ['- heading "Correct7!H" [level=1] [ref=e2]', '- heading "***" [level=1] [ref=e2]'],
+    ['- textbox [ref=e2]: Correct7!H', '- textbox [ref=e2]: ***'],
+    ['+ Correct7!H', '+ ***'],
+    ['"http://app.test/login?p=Correct7%21H&x=1"', '"http://app.test/login?p=***&x=1"'],
+    ['Received: "orrect7…"', 'Received: "***"'],
+    ['Received: "Correc"', 'Received: "Correc"'],
+    ['Received: "Horse9"', 'Received: "Horse9"'],
+  ])('hides at least half of it anywhere: %s', (line, expected) => {
+    expect(hide(`a\n${line}\nb`, 'Correct7!Horse9')).toBe(`a\n${expected}\nb`);
   });
 
-  it('hides a part with escapes, and no label', () => {
-    expect(hide('Received: "k\\"7#Q!\\\\"', 'k"7#Q!\\$pa')).toBe('Received: "***"');
-    const label = '- text: Password\n<label>Password</label>\nReceived: "123!"\nReceived: ""';
-    expect(hide(label, 'Password123!')).toBe(label);
-    expect(hide('Received: "Password"', 'Password123!')).toBe('Received: "***"');
-    expect(hide('Received: "abc"', 'abcd1')).toBe('Received: "abc"');
-    expect(hide('Received: "ab12"', 'ab12cd34')).toBe('Received: "ab12"');
-    for (const start of ['Received string:  ', '- unexpected value '])
+  it('hides both halves when any one character is lost', () => {
+    for (const pw of ['Correct7!Horse9', 'Tr0ub4dor&3xyz', 'a1b2c3d4e'])
+      for (let i = 0; i < pw.length; i++)
+        expect(hide(pw.slice(0, i) + pw.slice(i + 1), pw)).toMatch(
+          /^.{0,7}\*\*\*(?:\*\*\*|.{0,7})$/
+        );
+  });
+
+  it('keeps a part that can be a label or a year', () => {
+    const page =
+      '- text: Password\n<label>Password</label> 2024-05 at http://localhost:2024/Password';
+    expect(hide(page, 'Password2024')).toBe(page);
+    expect(hide('Received: 2024', 'Test2024')).toBe('Received: 2024');
+    expect(hide('- text: "20241"', 'Test20241')).toBe('- text: "***"');
+    expect(hide('Received: "cd2"', 'ab1cd2')).toBe('Received: "cd2"');
+    const paths = 'test-results/a/trace.zip data-test-id="x" http://localhost:3000/test-9';
+    expect(hide(paths, 'test-1234')).toBe(paths);
+    expect(hide('Received: "test-"', 'test-1234')).toBe('Received: "***"');
+    expect(hide('- text: test-hor', 'test-horse-1')).toBe('- text: ***');
+    const address = 'Received string: "http://app.test/Password"';
+    expect(hide(address, 'Password123!')).toBe(address);
+    for (const start of ['Received: ', 'Received value:  ', '- unexpected value '])
       expect(hide(`${start}"Password"`, 'Password123!')).toBe(`${start}"***"`);
-    const escaped = JSON.stringify('k"7#Q!\\$p');
-    expect(hide(`Received: ${escaped}`, 'k"7#Q!\\$pa')).toBe('Received: "***"');
+  });
+
+  it('keeps a part of a very long password, and hides the whole', () => {
+    const long = 'aB3$'.repeat(17);
+    expect(hide(`${long} ${long.slice(1)}`, long)).toBe(`*** ${long.slice(1)}`);
+    const longest = long.slice(0, 64);
+    expect(hide(`${longest} ${longest.slice(9, 41)}`, longest)).toBe('*** ***');
   });
 
   it('leaves other text after "basic"', () => {
@@ -247,7 +278,7 @@ describe('hideTestPassword (GC-609)', () => {
   });
 
   it('takes no long time on large output', () => {
-    const text = `${'\\'.repeat(2e5)}${'\r'.repeat(2e5)}${"'".repeat(2e5)}${' '.repeat(2e5)}${'\\ '.repeat(60)}${'a b+ '.repeat(1e5)}${'"a>'.repeat(1e5)}`;
+    const text = `${'\\'.repeat(2e5)}${'\r'.repeat(2e5)}${"'".repeat(2e5)}${' '.repeat(2e5)}${'\\ '.repeat(60)}${'a b+ '.repeat(1e5)}${'"a>'.repeat(1e5)}${'sunshi'.repeat(1e5)}`;
     const started = Date.now();
     for (const pw of [
       '\\'.repeat(60) + 'x',
