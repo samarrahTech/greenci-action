@@ -70,7 +70,7 @@
       "label": "LLM Model",
       "defaultValue": "",
       "required": false,
-      "helpMarkDown": "Specific LLM model name (optional)"
+      "helpMarkDown": "Has no effect: this task sends every request to the GreenCI API, which runs on its own models"
     },
     {
       "name": "maxRetries",
