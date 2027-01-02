@@ -20,10 +20,11 @@ on:
   pull_request:
     types: [opened, synchronize]
 
-# A new push cancels the older run of the same pull request.
+# A new push cancels the older run of the same pull request. A commit made with
+# the workflow's own token, such as GreenCI's test commit, cancels nothing.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.actor != 'github-actions[bot]' }}
 
 permissions:
   contents: write      # required for auto-commit
