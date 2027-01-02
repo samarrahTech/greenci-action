@@ -20,6 +20,11 @@ on:
   pull_request:
     types: [opened, synchronize]
 
+# A new push cancels the older run of the same pull request.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: write      # required for auto-commit
   pull-requests: write # required for the PR comment
